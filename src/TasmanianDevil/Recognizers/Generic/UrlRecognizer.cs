@@ -4,19 +4,38 @@ using TasmanianDevil.Analyzer;
 namespace TasmanianDevil.Recognizers.Generic;
 
 /// <summary>
-/// Recognizes URLs (schema and non-schema, optionally quoted) using regex.
+/// Recognizes URLs. A URL with a scheme (<c>https://</c>, <c>ftp://</c>, <c>wss://</c>,
+/// <c>mysql://</c> - any scheme) is matched in full - credentials, host, port, path, query string
+/// and fragment - whatever its host is, so nothing after the host name (a token in the query string,
+/// a password in the user-info part) is left behind. A bare host name without a scheme
+/// (<c>www.example.org/page</c>) is matched when it ends in a known top-level domain.
 /// </summary>
 public sealed class UrlRecognizer : PatternRecognizer
 {
+    // a URL runs to the next whitespace or to a character that delimits it in prose and markup.
+    // Characters such as '|', '{', '}' and '\' do occur in real query strings, so they do not end
+    // the URL: cutting there would leave the rest of the query string behind.
     [StringSyntax(StringSyntaxAttribute.Regex)]
-    private const string BaseUrlRegex = @"((www\d{0,3}[.])?[a-z0-9.\-]{1,253}[.](?:(?:com)|(?:edu)|(?:gov)|(?:int)|(?:mil)|(?:net)|(?:onl)|(?:org)|(?:pro)|(?:red)|(?:tel)|(?:uno)|(?:xxx)|(?:academy)|(?:accountant)|(?:accountants)|(?:actor)|(?:adult)|(?:africa)|(?:agency)|(?:airforce)|(?:apartments)|(?:app)|(?:archi)|(?:army)|(?:art)|(?:asia)|(?:associates)|(?:attorney)|(?:auction)|(?:audio)|(?:auto)|(?:autos)|(?:baby)|(?:band)|(?:bar)|(?:bargains)|(?:beer)|(?:berlin)|(?:best)|(?:bet)|(?:bid)|(?:bike)|(?:bio)|(?:black)|(?:blackfriday)|(?:blog)|(?:blue)|(?:boats)|(?:bond)|(?:boo)|(?:boston)|(?:bot)|(?:boutique)|(?:build)|(?:builders)|(?:business)|(?:buzz)|(?:cab)|(?:cafe)|(?:cam)|(?:camera)|(?:camp)|(?:capital)|(?:car)|(?:cards)|(?:care)|(?:careers)|(?:cars)|(?:casa)|(?:cash)|(?:casino)|(?:catering)|(?:center)|(?:ceo)|(?:cfd)|(?:charity)|(?:chat)|(?:cheap)|(?:christmas)|(?:church)|(?:city)|(?:claims)|(?:cleaning)|(?:click)|(?:clinic)|(?:clothing)|(?:cloud)|(?:club)|(?:codes)|(?:coffee)|(?:college)|(?:com)|(?:community)|(?:company)|(?:computer)|(?:condos)|(?:construction)|(?:consulting)|(?:contact)|(?:contractors)|(?:cooking)|(?:cool)|(?:coupons)|(?:courses)|(?:credit)|(?:creditcard)|(?:cricket)|(?:cruises)|(?:cyou)|(?:dad)|(?:dance)|(?:date)|(?:dating)|(?:day)|(?:degree)|(?:delivery)|(?:democrat)|(?:dental)|(?:dentist)|(?:desi)|(?:design)|(?:dev)|(?:diamonds)|(?:diet)|(?:digital)|(?:direct)|(?:directory)|(?:discount)|(?:doctor)|(?:dog)|(?:domains)|(?:download)|(?:earth)|(?:eco)|(?:education)|(?:email)|(?:energy)|(?:engineer)|(?:engineering)|(?:enterprises)|(?:equipment)|(?:esq)|(?:estate)|(?:events)|(?:exchange)|(?:expert)|(?:exposed)|(?:express)|(?:fail)|(?:faith)|(?:family)|(?:fans)|(?:farm)|(?:fashion)|(?:feedback)|(?:film)|(?:finance)|(?:financial)|(?:fish)|(?:fishing)|(?:fit)|(?:fitness)|(?:flights)|(?:florist)|(?:flowers)|(?:football)|(?:forsale)|(?:foundation)|(?:fun)|(?:fund)|(?:furniture)|(?:futbol)|(?:fyi)|(?:gallery)|(?:game)|(?:games)|(?:garden)|(?:gay)|(?:gdn)|(?:gifts)|(?:gives)|(?:giving)|(?:glass)|(?:global)|(?:gmbh)|(?:gold)|(?:golf)|(?:graphics)|(?:gratis)|(?:green)|(?:gripe)|(?:group)|(?:guide)|(?:guitars)|(?:guru)|(?:hair)|(?:hamburg)|(?:haus)|(?:health)|(?:healthcare)|(?:help)|(?:hiphop)|(?:hockey)|(?:holdings)|(?:holiday)|(?:homes)|(?:horse)|(?:hospital)|(?:host)|(?:hosting)|(?:house)|(?:how)|(?:icu)|(?:info)|(?:ink)|(?:institute)|(?:insure)|(?:international)|(?:investments)|(?:irish)|(?:jewelry)|(?:jetzt)|(?:juegos)|(?:kaufen)|(?:kids)|(?:kitchen)|(?:kiwi)|(?:krd)|(?:kyoto)|(?:land)|(?:lat)|(?:law)|(?:lawyer)|(?:lease)|(?:legal)|(?:lgbt)|(?:life)|(?:lighting)|(?:limited)|(?:limo)|(?:link)|(?:live)|(?:loan)|(?:loans)|(?:lol)|(?:london)|(?:love)|(?:ltd)|(?:ltda)|(?:luxury)|(?:maison)|(?:management)|(?:market)|(?:marketing)|(?:markets)|(?:mba)|(?:media)|(?:melbourne)|(?:meme)|(?:memorial)|(?:men)|(?:miami)|(?:mobi)|(?:moda)|(?:moe)|(?:mom)|(?:money)|(?:monster)|(?:mortgage)|(?:motorcycles)|(?:mov)|(?:movie)|(?:nagoya)|(?:name)|(?:navy)|(?:network)|(?:new)|(?:news)|(?:ngo)|(?:ninja)|(?:now)|(?:nyc)|(?:observer)|(?:okinawa)|(?:one)|(?:ong)|(?:onl)|(?:online)|(?:organic)|(?:osaka)|(?:page)|(?:paris)|(?:partners)|(?:parts)|(?:party)|(?:pet)|(?:phd)|(?:photo)|(?:photography)|(?:photos)|(?:pics)|(?:pictures)|(?:pink)|(?:pizza)|(?:place)|(?:plumbing)|(?:plus)|(?:poker)|(?:porn)|(?:press)|(?:pro)|(?:productions)|(?:prof)|(?:promo)|(?:properties)|(?:property)|(?:protection)|(?:pub)|(?:quest)|(?:racing)|(?:recipes)|(?:red)|(?:rehab)|(?:reise)|(?:reisen)|(?:rent)|(?:rentals)|(?:repair)|(?:report)|(?:republican)|(?:rest)|(?:restaurant)|(?:review)|(?:reviews)|(?:rip)|(?:rocks)|(?:rodeo)|(?:rsvp)|(?:run)|(?:saarland)|(?:sale)|(?:salon)|(?:sarl)|(?:sbs)|(?:school)|(?:schule)|(?:science)|(?:services)|(?:sex)|(?:sexy)|(?:sh)|(?:shoes)|(?:shop)|(?:shopping)|(?:show)|(?:singles)|(?:site)|(?:skin)|(?:soccer)|(?:social)|(?:software)|(?:solar)|(?:solutions)|(?:soy)|(?:space)|(?:spiegel)|(?:study)|(?:style)|(?:sucks)|(?:supply)|(?:support)|(?:surf)|(?:surgery)|(?:systems)|(?:tax)|(?:taxi)|(?:team)|(?:tech)|(?:technology)|(?:tel)|(?:theater)|(?:tips)|(?:tires)|(?:today)|(?:tools)|(?:top)|(?:tours)|(?:town)|(?:toys)|(?:trade)|(?:training)|(?:tube)|(?:uk)|(?:university)|(?:uno)|(?:vacations)|(?:ventures)|(?:vet)|(?:video)|(?:villas)|(?:vin)|(?:vip)|(?:vision)|(?:vlaanderen)|(?:vodka)|(?:vote)|(?:voting)|(?:voyage)|(?:wales)|(?:wang)|(?:watch)|(?:webcam)|(?:website)|(?:wedding)|(?:wiki)|(?:wine)|(?:work)|(?:works)|(?:world)|(?:wtf)|(?:xyz)|(?:yoga)|(?:yokohama)|(?:you)|(?:zone)|(?:ac)|(?:ad)|(?:ae)|(?:af)|(?:ag)|(?:ai)|(?:al)|(?:am)|(?:an)|(?:ao)|(?:aq)|(?:ar)|(?:as)|(?:at)|(?:au)|(?:aw)|(?:ax)|(?:az)|(?:ba)|(?:bb)|(?:bd)|(?:be)|(?:bf)|(?:bg)|(?:bh)|(?:bi)|(?:bj)|(?:bm)|(?:bn)|(?:bo)|(?:br)|(?:bs)|(?:bt)|(?:bv)|(?:bw)|(?:by)|(?:bz)|(?:ca)|(?:cc)|(?:cd)|(?:cf)|(?:cg)|(?:ch)|(?:ci)|(?:ck)|(?:cl)|(?:cm)|(?:cn)|(?:co)|(?:cr)|(?:cu)|(?:cv)|(?:cw)|(?:cx)|(?:cy)|(?:cz)|(?:de)|(?:dj)|(?:dk)|(?:dm)|(?:do)|(?:dz)|(?:ec)|(?:ee)|(?:eg)|(?:er)|(?:es)|(?:et)|(?:eu)|(?:fi)|(?:fj)|(?:fk)|(?:fm)|(?:fo)|(?:fr)|(?:ga)|(?:gb)|(?:gd)|(?:ge)|(?:gf)|(?:gg)|(?:gh)|(?:gi)|(?:gl)|(?:gm)|(?:gn)|(?:gp)|(?:gq)|(?:gr)|(?:gs)|(?:gt)|(?:gu)|(?:gw)|(?:gy)|(?:hk)|(?:hm)|(?:hn)|(?:hr)|(?:ht)|(?:hu)|(?:id)|(?:ie)|(?:il)|(?:im)|(?:in)|(?:io)|(?:iq)|(?:ir)|(?:is)|(?:it)|(?:je)|(?:jm)|(?:jo)|(?:jp)|(?:ke)|(?:kg)|(?:kh)|(?:ki)|(?:km)|(?:kn)|(?:kp)|(?:kr)|(?:kw)|(?:ky)|(?:kz)|(?:la)|(?:lb)|(?:lc)|(?:li)|(?:lk)|(?:lr)|(?:ls)|(?:lt)|(?:lu)|(?:lv)|(?:ly)|(?:ma)|(?:mc)|(?:md)|(?:me)|(?:mg)|(?:mh)|(?:mk)|(?:ml)|(?:mm)|(?:mn)|(?:mo)|(?:mp)|(?:mq)|(?:mr)|(?:ms)|(?:mt)|(?:mu)|(?:mv)|(?:mw)|(?:mx)|(?:my)|(?:mz)|(?:na)|(?:nc)|(?:ne)|(?:nf)|(?:ng)|(?:ni)|(?:nl)|(?:no)|(?:np)|(?:nr)|(?:nu)|(?:nz)|(?:om)|(?:pa)|(?:pe)|(?:pf)|(?:pg)|(?:ph)|(?:pk)|(?:pl)|(?:pm)|(?:pn)|(?:pr)|(?:ps)|(?:pt)|(?:pw)|(?:py)|(?:qa)|(?:re)|(?:ro)|(?:rs)|(?:ru)|(?:rw)|(?:sa)|(?:sb)|(?:sc)|(?:sd)|(?:se)|(?:sg)|(?:sh)|(?:si)|(?:sj)|(?:sk)|(?:sl)|(?:sm)|(?:sn)|(?:so)|(?:sr)|(?:st)|(?:su)|(?:sv)|(?:sx)|(?:sy)|(?:sz)|(?:tc)|(?:td)|(?:tf)|(?:tg)|(?:th)|(?:tj)|(?:tk)|(?:tl)|(?:tm)|(?:tn)|(?:to)|(?:tp)|(?:tr)|(?:tt)|(?:tv)|(?:tw)|(?:tz)|(?:ua)|(?:ug)|(?:uk)|(?:us)|(?:uy)|(?:uz)|(?:va)|(?:vc)|(?:ve)|(?:vg)|(?:vi)|(?:vn)|(?:vu)|(?:wf)|(?:ws)|(?:ye)|(?:yt)|(?:za)|(?:zm)|(?:zw))(?:/[^\s()<>""']*)?)";
+    private const string UrlTail = @"[^\s<>""]";
+
+    // one DNS label: letters/digits (and, in practice, underscores), with hyphens allowed inside
+    [StringSyntax(StringSyntaxAttribute.Regex)]
+    private const string Label = @"[\p{L}\p{N}_](?:[\p{L}\p{N}_-]{0,61}[\p{L}\p{N}_])?";
 
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
-        new Pattern("Standard Url", "(?i)(?:https?://)" + BaseUrlRegex, 0.6),
-        new Pattern("Non schema URL", "(?i)" + BaseUrlRegex, 0.5),
-        new Pattern("Quoted URL", "(?i)[\"'](https?://" + BaseUrlRegex + ")[\"']", 0.6),
-        new Pattern("Quoted Non-schema URL", "(?i)[\"'](" + BaseUrlRegex + ")[\"']", 0.5),
+        // the scheme starts where the run of letters starts, so "_https://..." and "1https://..."
+        // match from the 'h', and "Websitehttps://..." is covered from the 'W'
+        new Pattern("Scheme URL", @"(?<![a-z])[a-z][a-z0-9+.-]{1,31}://" + UrlTail + "+", 0.6),
+
+        // the lookbehind anchors the match at the start of a host name (and keeps it off the domain of
+        // an email address); each label is scanned once from there, so the pattern is linear however
+        // many dots the text has. The last label only has to look like a top-level domain here -
+        // RefineMatchLength checks it against the real list.
+        new Pattern(
+            "Bare domain",
+            @"(?<![\p{L}\p{N}_.@-])(?:" + Label + @"\.)+\p{L}{2,24}(?![\p{L}\p{N}_])(?::[0-9]{1,5})?(?:[/?#]" + UrlTail + "*)?",
+            0.5),
     ];
 
     private static readonly IReadOnlyList<string> DefaultContext = ["url", "website", "link"];
@@ -25,5 +44,108 @@ public sealed class UrlRecognizer : PatternRecognizer
     public UrlRecognizer(string supportedEntity = "URL", string supportedLanguage = "en")
         : base(supportedEntity, patterns: DefaultPatterns, context: DefaultContext, supportedLanguage: supportedLanguage)
     {
+    }
+
+    /// <inheritdoc />
+    protected override int RefineMatchLength(string matchText)
+    {
+        // a bare domain starts with its host, which cannot contain "://" before the first '/', '?'
+        // or '#'; a scheme URL always has it there
+        var schemeEnd = matchText.IndexOf("://", StringComparison.Ordinal);
+        var pathStart = matchText.AsSpan().IndexOfAny('/', '?', '#');
+        var hasScheme = schemeEnd > 0 && schemeEnd == pathStart - 1;
+
+        if (!hasScheme)
+        {
+            var length = BareDomainLength(matchText);
+            if (length <= 0)
+            {
+                return 0;
+            }
+
+            if (length < matchText.Length)
+            {
+                return length;
+            }
+        }
+
+        var trimmed = TrimTrailingPunctuation(matchText);
+        return hasScheme && trimmed <= schemeEnd + 3 ? 0 : trimmed;
+    }
+
+    // the host must end in a known top-level domain. When a later label is not one ("example.com.Then
+    // the next sentence"), fall back to the longest leading part of the host that does.
+    private static int BareDomainLength(string matchText)
+    {
+        var hostEnd = matchText.AsSpan().IndexOfAny(":/?#");
+        if (hostEnd < 0)
+        {
+            hostEnd = matchText.Length;
+        }
+
+        var host = matchText.AsSpan(0, hostEnd);
+        var labelEnd = host.Length;
+        while (true)
+        {
+            var dot = host[..labelEnd].LastIndexOf('.');
+            if (dot <= 0)
+            {
+                return 0;
+            }
+
+            var tld = host[(dot + 1)..labelEnd];
+
+            // "sentence.No", "end.Call", "recognizer.Name": a capitalized word after a full stop is a
+            // missing space or a member access, not a domain. Domains are written "example.com",
+            // "Example.com" or "EXAMPLE.COM" - a top-level domain in Title case is not one of them.
+            var isSentenceStart = char.IsUpper(tld[0]) && tld[1..].ContainsAnyInRange('a', 'z');
+            if (!isSentenceStart && TopLevelDomains.Contains(tld))
+            {
+                return labelEnd == host.Length ? matchText.Length : labelEnd;
+            }
+
+            labelEnd = dot;
+        }
+    }
+
+    // sentence punctuation, a closing quote and an unbalanced closing bracket right after a URL
+    // belong to the surrounding prose or markup. One pass to count the brackets, one to trim.
+    private static int TrimTrailingPunctuation(string matchText)
+    {
+        var span = matchText.AsSpan();
+        var round = span.Count('(') - span.Count(')');
+        var square = span.Count('[') - span.Count(']');
+        var curly = span.Count('{') - span.Count('}');
+
+        var end = matchText.Length;
+        while (end > 0)
+        {
+            var c = matchText[end - 1];
+            if (c is '.' or ',' or ';' or ':' or '!' or '?' or '*' or '\'' or '`')
+            {
+                end--;
+            }
+            else if (c == ')' && round < 0)
+            {
+                round++;
+                end--;
+            }
+            else if (c == ']' && square < 0)
+            {
+                square++;
+                end--;
+            }
+            else if (c == '}' && curly < 0)
+            {
+                curly++;
+                end--;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return end;
     }
 }

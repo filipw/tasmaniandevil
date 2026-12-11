@@ -54,17 +54,29 @@ public class AnalyzerEngineAsyncTests
         results[0].Score.Should().Be(0.9);
     }
 
+    // Running synchronously without the async recognizer would silently skip everything it detects.
     [Fact]
-    public void Analyze_ShouldIgnoreAsyncRecognizer_WhenCalledSynchronously()
+    public void Analyze_ShouldThrow_WhenAnAsyncOnlyRecognizerWouldBeSkipped()
     {
         var syncRecognizer = new LiteralStubRecognizer("LOCAL_ENTITY", "acme");
         var asyncRecognizer = new AsyncOnlyStubRecognizer("REMOTE_ENTITY", "acme corp");
         var engine = new AnalyzerEngine(new RecognizerRegistry([syncRecognizer, asyncRecognizer]), defaultScoreThreshold: 0);
 
-        var results = engine.Analyze("contact us at acme corp today");
+        var act = () => engine.Analyze("contact us at acme corp today");
 
-        results.Should().ContainSingle();
-        results[0].EntityType.Should().Be("LOCAL_ENTITY");
+        act.Should().Throw<InvalidOperationException>().WithMessage("*AnalyzeAsync*");
+    }
+
+    [Fact]
+    public void Analyze_ShouldRunSynchronously_WhenTheAsyncOnlyRecognizerIsNotSelected()
+    {
+        var syncRecognizer = new LiteralStubRecognizer("LOCAL_ENTITY", "acme");
+        var asyncRecognizer = new AsyncOnlyStubRecognizer("REMOTE_ENTITY", "acme corp");
+        var engine = new AnalyzerEngine(new RecognizerRegistry([syncRecognizer, asyncRecognizer]), defaultScoreThreshold: 0);
+
+        var results = engine.Analyze("contact us at acme corp today", entities: ["LOCAL_ENTITY"]);
+
+        results.Should().ContainSingle().Which.EntityType.Should().Be("LOCAL_ENTITY");
     }
 
     /// <summary>A trivial synchronous recognizer that matches a fixed literal substring.</summary>

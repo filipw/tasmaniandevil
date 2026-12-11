@@ -21,12 +21,14 @@ public sealed class RecognizerRegistry
     public void AddRecognizer(EntityRecognizer recognizer) => _recognizers.Add(recognizer);
 
     /// <summary>
-    /// Returns the recognizers supporting <paramref name="language"/> and, when
+    /// Returns the recognizers supporting <paramref name="language"/> (including those registered for
+    /// <see cref="EntityRecognizer.AnyLanguage"/>) and, when
     /// <paramref name="entities"/> is provided, detecting at least one requested entity.
     /// </summary>
     public IReadOnlyList<EntityRecognizer> GetRecognizers(string language, IReadOnlyList<string>? entities = null)
     {
-        var byLanguage = _recognizers.Where(r => r.SupportedLanguage == language);
+        var byLanguage = _recognizers.Where(r =>
+            r.SupportedLanguage == language || r.SupportedLanguage == EntityRecognizer.AnyLanguage);
         if (entities is null || entities.Count == 0)
         {
             return byLanguage.ToList();

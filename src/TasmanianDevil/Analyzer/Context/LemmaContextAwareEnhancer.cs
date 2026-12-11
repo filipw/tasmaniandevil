@@ -71,9 +71,14 @@ public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
             return rawResults;
         }
 
-        var external = externalContext?.Select(w => _normalizer.Normalize(w)).ToList() ?? [];
+        // normalized per word, the same way recognizer context entries are, so a multi-word external
+        // entry ("driving licence") lines up with a multi-word recognizer entry
+        var external = externalContext?.Select(NormalizePhrase).ToList() ?? [];
 
         var tokens = BuildTokens(text);
+
+        // stemming a recognizer's context list is per recognizer, not per result
+        var normalizedContext = new Dictionary<string, string[]>(StringComparer.Ordinal);
 
         foreach (var result in rawResults)
         {
@@ -98,7 +103,13 @@ public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
             var surrounding = ExtractSurroundingWords(tokens, result.Start, result.End);
             surrounding.AddRange(external);
 
-            var supportiveWord = FindSupportiveWord(surrounding, recognizer.Context);
+            if (!normalizedContext.TryGetValue(recognizer.Id, out var contextStems))
+            {
+                contextStems = recognizer.Context.Select(NormalizePhrase).ToArray();
+                normalizedContext[recognizer.Id] = contextStems;
+            }
+
+            var supportiveWord = FindSupportiveWord(surrounding, recognizer.Context, contextStems);
             if (supportiveWord is not null)
             {
                 result.Score += _contextSimilarityFactor;
@@ -146,33 +157,19 @@ public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
             return [];
         }
 
-        // first token whose span reaches past matchStart
-        var index = -1;
-        for (var i = 0; i < tokens.Count; i++)
-        {
-            if (matchStart < tokens[i].End)
-            {
-                index = i;
-                break;
-            }
-        }
+        // tokens are in text order, so both lookups are binary searches: with thousands of
+        // detections a linear scan per result made the whole pass quadratic
 
-        if (index < 0)
+        // first token whose span reaches past matchStart
+        var index = FirstIndex(tokens, 0, matchStart, static (token, value) => value < token.End);
+        if (index == tokens.Count)
         {
             index = tokens.Count - 1;
         }
 
         // first token that starts at or after the entity's end - a multi-token entity
         // (e.g. "123-45-6789") must not spend the suffix budget on its own tokens
-        var afterIndex = tokens.Count;
-        for (var i = index; i < tokens.Count; i++)
-        {
-            if (tokens[i].Start >= matchEnd)
-            {
-                afterIndex = i;
-                break;
-            }
-        }
+        var afterIndex = FirstIndex(tokens, index, matchEnd, static (token, value) => token.Start >= value);
 
         var words = new HashSet<string>(StringComparer.Ordinal);
 
@@ -226,11 +223,36 @@ public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
         }
     }
 
-    private string? FindSupportiveWord(IReadOnlyCollection<string> surroundingWords, IReadOnlyList<string> recognizerContext)
+    // first index in [from, tokens.Count) for which the monotone predicate holds, or tokens.Count
+    private static int FirstIndex(List<Token> tokens, int from, int value, Func<Token, int, bool> predicate)
     {
-        foreach (var contextWord in recognizerContext)
+        var lo = from;
+        var hi = tokens.Count;
+        while (lo < hi)
         {
-            var normalizedContext = NormalizePhrase(contextWord);
+            var mid = (lo + hi) >>> 1;
+            if (predicate(tokens[mid], value))
+            {
+                hi = mid;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+
+        return lo;
+    }
+
+    private string? FindSupportiveWord(
+        IReadOnlyCollection<string> surroundingWords,
+        IReadOnlyList<string> recognizerContext,
+        string[] normalizedRecognizerContext)
+    {
+        for (var c = 0; c < recognizerContext.Count; c++)
+        {
+            var contextWord = recognizerContext[c];
+            var normalizedContext = normalizedRecognizerContext[c];
             foreach (var word in surroundingWords)
             {
                 var matched = _contextMatchingMode == ContextMatchingMode.WholeWord

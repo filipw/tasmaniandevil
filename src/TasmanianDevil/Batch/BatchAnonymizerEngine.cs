@@ -33,7 +33,6 @@ public sealed class BatchAnonymizerEngine
         IReadOnlyList<string> texts,
         IReadOnlyList<IReadOnlyList<RecognizerResult>> analyzerResults,
         IReadOnlyDictionary<string, OperatorConfig>? operators = null,
-        ConflictResolutionStrategy conflictResolution = ConflictResolutionStrategy.MergeSimilarOrContained,
         bool mergeEntitiesWithSpaces = true)
     {
         ArgumentNullException.ThrowIfNull(texts);
@@ -46,7 +45,8 @@ public sealed class BatchAnonymizerEngine
         var results = new List<EngineResult>(texts.Count);
         for (var i = 0; i < texts.Count; i++)
         {
-            results.Add(_anonymizer.Anonymize(texts[i], analyzerResults[i], operators, conflictResolution, mergeEntitiesWithSpaces));
+            // a null entry is an empty value, as it is for the batch analyzer and PiiEngine.Anonymize
+            results.Add(_anonymizer.Anonymize(texts[i] ?? string.Empty, analyzerResults[i], operators, mergeEntitiesWithSpaces));
         }
 
         return results;
@@ -54,14 +54,13 @@ public sealed class BatchAnonymizerEngine
 
     /// <summary>
     /// Anonymizes each value in <paramref name="texts"/> using the analyzer results under the same
-    /// key, preserving the keys. Keys present in <paramref name="texts"/> but missing from
-    /// <paramref name="analyzerResults"/> are treated as having no detections.
+    /// key, preserving the keys.
     /// </summary>
+    /// <exception cref="ArgumentException">A key in <paramref name="texts"/> has no entry in <paramref name="analyzerResults"/>.</exception>
     public IReadOnlyDictionary<string, EngineResult> Anonymize(
         IReadOnlyDictionary<string, string> texts,
         IReadOnlyDictionary<string, IReadOnlyList<RecognizerResult>> analyzerResults,
         IReadOnlyDictionary<string, OperatorConfig>? operators = null,
-        ConflictResolutionStrategy conflictResolution = ConflictResolutionStrategy.MergeSimilarOrContained,
         bool mergeEntitiesWithSpaces = true)
     {
         ArgumentNullException.ThrowIfNull(texts);
@@ -79,7 +78,7 @@ public sealed class BatchAnonymizerEngine
                     nameof(analyzerResults));
             }
 
-            results[key] = _anonymizer.Anonymize(value, entityResults, operators, conflictResolution, mergeEntitiesWithSpaces);
+            results[key] = _anonymizer.Anonymize(value ?? string.Empty, entityResults, operators, mergeEntitiesWithSpaces);
         }
 
         return results;

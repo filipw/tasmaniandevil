@@ -11,7 +11,7 @@
     <PackageVersion Include="libphonenumber-csharp" Version="9.0.32" />
 
     <!-- ONNX bridge consumes Kyoto -->
-    <PackageVersion Include="Kyoto" Version="0.1.0" />
+    <PackageVersion Include="Kyoto" Version="0.2.0" />
 
     <!-- Source Link -->
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="8.0.0" />

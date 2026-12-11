@@ -3,16 +3,23 @@ namespace TasmanianDevil.Onnx;
 /// <summary>
 /// Options for the offline ONNX named-entity recognizer (<see cref="GlinerNerRecognizer"/>) that adds
 /// the span entity types regex cannot catch - <c>PERSON</c>, <c>LOCATION</c>, <c>ORGANIZATION</c>,
-/// <c>DATE_TIME</c> - to the order-20 PII pipeline. The recognizer wraps a zero-shot span NER model
+/// <c>DATE_TIME</c> - to the analyzer. The recognizer wraps a zero-shot span NER model
 /// (mDeBERTa-v3 backbone, label-conditioned span scoring) and is multilingual.
 /// <para>
-/// The model must be downloaded separately - see <c>eng/download-gliner-model.sh</c>. Three files are
-/// needed: the ONNX model, the mDeBERTa-v3 SentencePiece tokenizer (<c>spm.model</c>), and a small
-/// <c>config.json</c> describing the special-token ids and maximum span width.
+/// The model must be downloaded separately: in the <see href="https://github.com/filipw/kyoto">Kyoto</see>
+/// repository run <c>./bootstrap-models.sh gliner</c>. Three files are needed: the ONNX model, the
+/// mDeBERTa-v3 SentencePiece tokenizer (<c>spm.model</c>), and a small <c>config.json</c> describing
+/// the special-token ids and maximum span width.
 /// </para>
 /// </summary>
 public sealed class GlinerNerOptions
 {
+    /// <summary>Smallest accepted <see cref="MaxTokenLength"/>.</summary>
+    public const int MinTokenLength = 64;
+
+    /// <summary>Smallest accepted <see cref="MaxChunkChars"/>.</summary>
+    public const int MinChunkChars = 200;
+
     /// <summary>
     /// Default GLiNER label -> TasmanianDevil entity-type map. The model-side prompt labels mirror the
     /// upstream spaCy NER output names; the values are the entity types TasmanianDevil emits.
@@ -28,7 +35,7 @@ public sealed class GlinerNerOptions
 
     /// <summary>
     /// Path to the NER ONNX model file. The upstream GLiNER repo ships only PyTorch weights, so this is
-    /// an ONNX export (see <c>eng/download-gliner-model.sh</c>). The download script defaults to fp16.
+    /// an ONNX export (fetched by <c>./bootstrap-models.sh gliner</c> in the Kyoto repository, fp16 by default).
     /// </summary>
     public required string ModelPath { get; init; }
 
@@ -45,28 +52,45 @@ public sealed class GlinerNerOptions
     public required string ConfigPath { get; init; }
 
     /// <summary>
-    /// Probability threshold (0.0-1.0) a span must reach to be emitted. The decision is
-    /// <c>emit iff sigmoid(span-label logit) &gt;= NerThreshold</c>. Default: <c>0.5</c>. This is the
-    /// binding gate for NER spans and is independent of the analyzer's own <c>ScoreThreshold</c>, which
-    /// still applies on top.
+    /// Probability threshold (0.0-1.0) a span must reach to be emitted. A span is a candidate when
+    /// <c>sigmoid(span-label logit) &gt;= NerThreshold</c>; see <see cref="FlatNer"/> for which of
+    /// several overlapping candidates are returned. Default: <c>0.5</c>. This is the binding gate for
+    /// NER spans and is independent of the analyzer's own <c>ScoreThreshold</c>, which still applies
+    /// on top.
     /// </summary>
     public float NerThreshold { get; init; } = 0.5f;
 
     /// <summary>
-    /// Maximum input token length. Text longer than this (after the label prompt) is chunked - see
-    /// <see cref="MaxChunkChars"/>. Default: 384.
+    /// What happens when candidate spans overlap. <c>false</c> (the default): a span nested inside, or
+    /// containing, a better-scoring one is returned as well, so everything the model is confident
+    /// about is redacted - in <c>Maria Gonzalez-Novak (née Schmidt)</c> the wider span that includes
+    /// the birth name is not lost to the narrower, better-scoring one. <c>true</c>: only the
+    /// best-scoring span of any overlapping group is returned, which gives at most one result per
+    /// stretch of text. Spans that cross without one containing the other are never both returned.
+    /// </summary>
+    public bool FlatNer { get; init; }
+
+    /// <summary>
+    /// Maximum input token length of one inference call, label prompt included. Default: 384; at least
+    /// <see cref="MinTokenLength"/>. Together with <see cref="MaxChunkChars"/> it decides how much
+    /// text one forward pass sees; whichever limit is reached first ends the window.
     /// </summary>
     public int MaxTokenLength { get; init; } = 384;
 
     /// <summary>
-    /// Maximum span width in words. Candidate spans wider than this are not scored. Must match the
-    /// value the ONNX graph was exported with. Default: 12.
+    /// Maximum span width in words (punctuation counts as a word); an entity longer than this is
+    /// reported in pieces. The exported ONNX graph has its own limit (<c>max_width</c> in the model's
+    /// <c>config.json</c>, 12 in the published export): a smaller value here returns only spans up to
+    /// that width, a larger one has no effect. Default: 12.
     /// </summary>
     public int MaxSpanWidth { get; init; } = 12;
 
     /// <summary>
-    /// Maximum number of characters processed per inference call. Longer input is split on sentence /
-    /// whitespace boundaries and the results are offset-shifted back into the original text. Default: 1200.
+    /// Maximum number of characters (whitespace not counted) analyzed per inference call. Longer input
+    /// is analyzed in windows that overlap by at least twice the span width in words, so an entity
+    /// lying across the end of one window is seen whole by the next; each span is taken from the
+    /// window that has the most context around it. Default: 1200; at least
+    /// <see cref="MinChunkChars"/>.
     /// </summary>
     public int MaxChunkChars { get; init; } = 1200;
 

@@ -1,3 +1,4 @@
+using System.Text;
 using TasmanianDevil.Anonymizer.Operators;
 
 namespace TasmanianDevil.Anonymizer;
@@ -5,7 +6,7 @@ namespace TasmanianDevil.Anonymizer;
 /// <summary>
 /// Reverses a prior anonymization: applies reverse operators (default <c>decrypt</c>; <c>custom</c>
 /// supported) over the <see cref="OperatorResult"/> spans an <see cref="AnonymizerEngine"/> emitted,
-/// restoring the original PII text. Operates end-to-start over the spans so earlier offsets stay valid.
+/// restoring the original PII text.
 /// </summary>
 public sealed class DeanonymizerEngine
 {
@@ -44,6 +45,7 @@ public sealed class DeanonymizerEngine
     /// <param name="items">The per-span operator results emitted by <see cref="AnonymizerEngine.Anonymize"/>.</param>
     /// <param name="operators">Reverse operator configs by entity type (e.g. <c>decrypt</c> with the key).</param>
     /// <exception cref="InvalidOperationException">Thrown when a span was anonymized with a non-reversible operator and a <c>decrypt</c> reverse is requested for it.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="items"/> overlap or fall outside <paramref name="anonymizedText"/>.</exception>
     public EngineResult Deanonymize(
         string anonymizedText,
         IReadOnlyList<OperatorResult> items,
@@ -55,14 +57,27 @@ public sealed class DeanonymizerEngine
 
         var operatorMap = EnsureDefaultOperator(operators);
 
-        var builder = new TextReplaceBuilder(anonymizedText);
-        var result = new EngineResult();
+        // one forward pass over the spans in text order
+        var sorted = items.OrderBy(i => i.Start).ThenBy(i => i.End).ToList();
 
-        var sorted = items.OrderByDescending(i => i.Start).ThenByDescending(i => i.End).ToList();
+        var output = new StringBuilder(anonymizedText.Length);
+        var result = new EngineResult();
+        var cursor = 0;
 
         foreach (var item in sorted)
         {
-            var textToOperateOn = builder.GetTextInPosition(item.Start, item.End);
+            // spans come from a prior anonymization of this exact text; if they do not fit it, the
+            // text was changed in between and reversing would splice the wrong characters
+            if (item.Start < cursor || item.End < item.Start || item.End > anonymizedText.Length)
+            {
+                throw new ArgumentException(
+                    $"Invalid item, start: {item.Start} and end: {item.End}, while text length is {anonymizedText.Length}. " +
+                    "The items must be the non-overlapping spans produced when this text was anonymized.",
+                    nameof(items));
+            }
+
+            output.Append(anonymizedText, cursor, item.Start - cursor);
+
             var config = GetOperatorConfig(item.EntityType, operatorMap);
 
             // a decrypt reverse only makes sense for an encrypted span; surface lossy operators clearly
@@ -82,14 +97,19 @@ public sealed class DeanonymizerEngine
             };
 
             op.Validate(parameters);
-            var changedText = op.Operate(textToOperateOn, parameters);
+            var changedText = op.Operate(anonymizedText[item.Start..item.End], parameters)
+                ?? throw new InvalidOperationException(
+                    $"Operator '{op.Name}' returned null for entity '{item.EntityType}'.");
 
-            var indexFromEnd = builder.ReplaceTextGetInsertionIndex(changedText, item.Start, item.End);
-            result.AddItem(new OperatorResult(0, indexFromEnd, item.EntityType, changedText, op.Name));
+            var start = output.Length;
+            output.Append(changedText);
+            result.AddItem(new OperatorResult(start, output.Length, item.EntityType, changedText, op.Name));
+
+            cursor = item.End;
         }
 
-        result.SetText(builder.OutputText);
-        result.NormalizeItemIndexes();
+        output.Append(anonymizedText, cursor, anonymizedText.Length - cursor);
+        result.SetText(output.ToString());
         return result;
     }
 

@@ -12,14 +12,14 @@ public sealed class InVehicleRegistrationRecognizer : PatternRecognizer
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
         new Pattern("India Vehicle Registration (Very Weak)", @"\b[A-Z]{1}(?!0000)[0-9]{4}\b", 0.01),
-        new Pattern("India Vehicle Registration (Very Weak)", @"\b[A-Z]{2}(?!0000)\d{4}\b", 0.01),
-        new Pattern("India Vehicle Registration (Very Weak)", @"\b(I)(?!00000)\d{5}\b", 0.01),
-        new Pattern("India Vehicle Registration (Weak)", @"\b[A-Z]{3}(?!0000)\d{4}\b", 0.20),
-        new Pattern("India Vehicle Registration (Medium)", @"\b\d{1,3}(CD|CC|UN)[1-9]{1}[0-9]{1,3}\b", 0.40),
-        new Pattern("India Vehicle Registration", @"\b[A-Z]{2}\d{1}[A-Z]{1,3}(?!0000)\d{4}\b", 0.50),
-        new Pattern("India Vehicle Registration", @"\b[A-Z]{2}\d{2}[A-Z]{1,2}(?!0000)\d{4}\b", 0.50),
-        new Pattern("India Vehicle Registration", @"\b[2-9]{1}[1-9]{1}(BH)(?!0000)\d{4}[A-HJ-NP-Z]{2}\b", 0.85),
-        new Pattern("India Vehicle Registration", @"\b(?!00)\d{2}(A|B|C|D|E|F|H|K|P|R|X)\d{6}[A-Z]{1}\b", 0.85),
+        new Pattern("India Vehicle Registration (Very Weak)", @"\b[A-Z]{2}(?!0000)[0-9]{4}\b", 0.01),
+        new Pattern("India Vehicle Registration (Very Weak)", @"\b(I)(?!00000)[0-9]{5}\b", 0.01),
+        new Pattern("India Vehicle Registration (Weak)", @"\b[A-Z]{3}(?!0000)[0-9]{4}\b", 0.20),
+        new Pattern("India Vehicle Registration (Medium)", @"\b[0-9]{1,3}(CD|CC|UN)[1-9]{1}[0-9]{1,3}\b", 0.40),
+        new Pattern("India Vehicle Registration", @"\b[A-Z]{2}[0-9]{1}[A-Z]{1,3}(?!0000)[0-9]{4}\b", 0.50),
+        new Pattern("India Vehicle Registration", @"\b[A-Z]{2}[0-9]{2}[A-Z]{1,2}(?!0000)[0-9]{4}\b", 0.50),
+        new Pattern("India Vehicle Registration", @"\b[2-9]{1}[1-9]{1}(BH)(?!0000)[0-9]{4}[A-HJ-NP-Z]{2}\b", 0.85),
+        new Pattern("India Vehicle Registration", @"\b(?!00)[0-9]{2}(A|B|C|D|E|F|H|K|P|R|X)[0-9]{6}[A-Z]{1}\b", 0.85),
     ];
 
     private static readonly IReadOnlyList<string> DefaultContext = ["RTO", "vehicle", "plate", "registration"];
@@ -58,9 +58,19 @@ public sealed class InVehicleRegistrationRecognizer : PatternRecognizer
     {
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Promotes a match whose state and RTO-district codes, or diplomatic / foreign-mission prefix,
+    /// are valid; abstains (<c>null</c>) otherwise. Total: it never throws, whatever the input -
+    /// digits from other scripts are simply not treated as digits.
+    /// </summary>
+    /// <param name="patternText">The matched text.</param>
     public override bool? ValidateResult(string patternText)
     {
+        if (string.IsNullOrEmpty(patternText))
+        {
+            return null;
+        }
+
         var value = SanitizeValue(patternText, ReplacementPairs);
         if (value.Length < 8)
         {
@@ -73,19 +83,17 @@ public sealed class InVehicleRegistrationRecognizer : PatternRecognizer
             return null;
         }
 
-        if (char.IsDigit(value[2]))
+        // ASCII digits only: char.IsDigit also accepts digits from other scripts, which the district
+        // map does not contain and which the invariant-culture parser rejects
+        if (char.IsAsciiDigit(value[2]))
         {
-            var distCode = char.IsDigit(value[3]) ? value[2..4] : value[2..3];
-            var registrationDigits = value[^4..];
-            if (registrationDigits.All(char.IsDigit))
+            var distCode = char.IsAsciiDigit(value[3]) ? value[2..4] : value[2..3];
+            if (TryParseAsciiNumber(value.AsSpan(value.Length - 4), out var reg) &&
+                reg is > 0 and <= 9999 &&
+                StateRtoDistrictMap.TryGetValue(firstTwo, out var districts) &&
+                districts.Contains(distCode))
             {
-                var reg = int.Parse(registrationDigits, System.Globalization.CultureInfo.InvariantCulture);
-                if (reg is > 0 and <= 9999 &&
-                    StateRtoDistrictMap.TryGetValue(firstTwo, out var districts) &&
-                    districts.Contains(distCode))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 
@@ -97,18 +105,39 @@ public sealed class InVehicleRegistrationRecognizer : PatternRecognizer
                 continue;
             }
 
-            var prefix = value[..idx];
-            if (prefix.Length > 0 && prefix.All(char.IsDigit))
+            if (TryParseAsciiNumber(value.AsSpan(0, idx), out var mission) &&
+                ((mission is >= 1 and <= 80) || ForeignMissionCodes.Contains(mission)))
             {
-                var p = int.Parse(prefix, System.Globalization.CultureInfo.InvariantCulture);
-                if ((p is >= 1 and <= 80) || ForeignMissionCodes.Contains(p))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 
         return null;
+    }
+
+    // parses a non-empty run of ASCII digits; false for anything else (other scripts, signs,
+    // whitespace, overflow) instead of throwing
+    private static bool TryParseAsciiNumber(ReadOnlySpan<char> text, out int value)
+    {
+        value = 0;
+        if (text.IsEmpty)
+        {
+            return false;
+        }
+
+        foreach (var c in text)
+        {
+            if (!char.IsAsciiDigit(c))
+            {
+                return false;
+            }
+        }
+
+        return int.TryParse(
+            text,
+            System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out value);
     }
 
     // two-digit zero-padded codes from..to inclusive, minus the excluded values

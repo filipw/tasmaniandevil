@@ -13,6 +13,11 @@ namespace TasmanianDevil;
 /// free text, reversible de-identification, structured JSON/CSV, and batch. Construct it once and
 /// reuse it; the underlying engines build their recognizer registry eagerly and are safe to share
 /// across threads.
+/// <para>
+/// Every operation has a synchronous and an <c>Async</c> form. When the engine contains an async-only
+/// recognizer (a remote or Azure detector) the synchronous forms throw
+/// <see cref="InvalidOperationException"/> rather than run without it - use the <c>Async</c> forms.
+/// </para>
 /// </summary>
 public sealed class PiiEngine : IDisposable
 {
@@ -49,7 +54,6 @@ public sealed class PiiEngine : IDisposable
             _anonymizer,
             _options.Language,
             _options.ScoreThreshold,
-            _options.ConflictResolution,
             _options.Entities,
             _options.AllowList,
             _options.AllowListMatch,
@@ -94,6 +98,20 @@ public sealed class PiiEngine : IDisposable
         {
             foreach (var recognizer in extraRecognizers)
             {
+                ArgumentNullException.ThrowIfNull(recognizer, nameof(extraRecognizers));
+
+                // the registry selects recognizers by language, so one registered for another
+                // language would be accepted here and then never run
+                if (recognizer.SupportedLanguage != options.Language &&
+                    recognizer.SupportedLanguage != EntityRecognizer.AnyLanguage)
+                {
+                    throw new ArgumentException(
+                        $"Recognizer '{recognizer.Name}' is registered for language '{recognizer.SupportedLanguage}', but this engine " +
+                        $"analyzes '{options.Language}' and would never run it. Create the recognizer for '{options.Language}' " +
+                        $"(or for EntityRecognizer.AnyLanguage if it is not language-specific).",
+                        nameof(extraRecognizers));
+                }
+
                 registry.AddRecognizer(recognizer);
             }
         }
@@ -124,7 +142,7 @@ public sealed class PiiEngine : IDisposable
             return new EngineResult(text ?? string.Empty);
 
         var results = Analyze(text);
-        return _anonymizer.Anonymize(text, results, _options.BuildOperators(), _options.ConflictResolution, _options.MergeEntitiesWithSpaces);
+        return _anonymizer.Anonymize(text, results, _options.BuildOperators(), _options.MergeEntitiesWithSpaces);
     }
 
     /// <summary>Asynchronously detects and anonymizes PII in <paramref name="text"/> using the configured operators.</summary>
@@ -134,7 +152,7 @@ public sealed class PiiEngine : IDisposable
             return new EngineResult(text ?? string.Empty);
 
         var results = await AnalyzeAsync(text, ct).ConfigureAwait(false);
-        return _anonymizer.Anonymize(text, results, _options.BuildOperators(), _options.ConflictResolution, _options.MergeEntitiesWithSpaces);
+        return _anonymizer.Anonymize(text, results, _options.BuildOperators(), _options.MergeEntitiesWithSpaces);
     }
 
     /// <summary>
@@ -165,25 +183,38 @@ public sealed class PiiEngine : IDisposable
     public string AnonymizeJson(string json, JsonRedactionScope? scope = null, bool writeIndented = false) =>
         _structured.AnonymizeJson(json, scope, _options.BuildOperators(), writeIndented);
 
-    /// <summary>Redacts PII in tabular data column by column. See <see cref="StructuredEngine.AnonymizeCsv"/>.</summary>
+    /// <summary>Asynchronous counterpart to <see cref="AnonymizeJson"/>; awaits async recognizers.</summary>
+    public ValueTask<string> AnonymizeJsonAsync(
+        string json, JsonRedactionScope? scope = null, bool writeIndented = false, CancellationToken ct = default) =>
+        _structured.AnonymizeJsonAsync(json, scope, _options.BuildOperators(), writeIndented, ct);
+
+    /// <summary>Redacts PII in tabular data, cell by cell. See <see cref="StructuredEngine.AnonymizeCsv"/>.</summary>
     /// <remarks>
     /// When <paramref name="csvOptions"/> is supplied but leaves
     /// <see cref="StructuredCsvOptions.Operators"/> unset, the operators configured on this engine's
-    /// <see cref="PiiOptions"/> are still used - passing csvOptions to tune sampling or column
-    /// selection never silently discards your operator configuration.
+    /// <see cref="PiiOptions"/> are still used - passing csvOptions to select columns never silently
+    /// discards your operator configuration.
     /// </remarks>
     public StructuredCsvResult AnonymizeCsv(
         IReadOnlyList<string> header,
         IEnumerable<IReadOnlyList<string>> rows,
-        StructuredCsvOptions? csvOptions = null)
+        StructuredCsvOptions? csvOptions = null) =>
+        _structured.AnonymizeCsv(header, rows, WithEngineOperators(csvOptions));
+
+    /// <summary>Asynchronous counterpart to <see cref="AnonymizeCsv"/>; awaits async recognizers.</summary>
+    public ValueTask<StructuredCsvResult> AnonymizeCsvAsync(
+        IReadOnlyList<string> header,
+        IEnumerable<IReadOnlyList<string>> rows,
+        StructuredCsvOptions? csvOptions = null,
+        CancellationToken ct = default) =>
+        _structured.AnonymizeCsvAsync(header, rows, WithEngineOperators(csvOptions), ct);
+
+    private StructuredCsvOptions WithEngineOperators(StructuredCsvOptions? csvOptions)
     {
         csvOptions ??= new StructuredCsvOptions();
-        if (csvOptions.Operators is null)
-        {
-            csvOptions = csvOptions with { Operators = _options.BuildOperators() };
-        }
-
-        return _structured.AnonymizeCsv(header, rows, csvOptions);
+        return csvOptions.Operators is null
+            ? csvOptions with { Operators = _options.BuildOperators() }
+            : csvOptions;
     }
 
     /// <summary>Anonymizes each text in <paramref name="texts"/>, returning one result per input in order.</summary>
@@ -192,7 +223,7 @@ public sealed class PiiEngine : IDisposable
         ArgumentNullException.ThrowIfNull(texts);
         var list = texts as IReadOnlyList<string> ?? texts.ToList();
         var detections = _batchAnalyzer.Analyze(list, _options.Language, _options.Entities, _options.ScoreThreshold, _options.AllowList, _options.AllowListMatch);
-        return _batchAnonymizer.Anonymize(list, detections, _options.BuildOperators(), _options.ConflictResolution, _options.MergeEntitiesWithSpaces);
+        return _batchAnonymizer.Anonymize(list, detections, _options.BuildOperators(), _options.MergeEntitiesWithSpaces);
     }
 
     /// <summary>Anonymizes each value in <paramref name="records"/>, preserving the keys.</summary>
@@ -200,6 +231,28 @@ public sealed class PiiEngine : IDisposable
     {
         ArgumentNullException.ThrowIfNull(records);
         var detections = _batchAnalyzer.Analyze(records, _options.Language, _options.Entities, _options.ScoreThreshold, _options.AllowList, _options.AllowListMatch);
-        return _batchAnonymizer.Anonymize(records, detections, _options.BuildOperators(), _options.ConflictResolution, _options.MergeEntitiesWithSpaces);
+        return _batchAnonymizer.Anonymize(records, detections, _options.BuildOperators(), _options.MergeEntitiesWithSpaces);
+    }
+
+    /// <summary>Asynchronous counterpart to the list overload of <c>AnonymizeBatch</c>; awaits async recognizers.</summary>
+    public async ValueTask<IReadOnlyList<EngineResult>> AnonymizeBatchAsync(IEnumerable<string> texts, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(texts);
+        var list = texts as IReadOnlyList<string> ?? texts.ToList();
+        var detections = await _batchAnalyzer
+            .AnalyzeAsync(list, _options.Language, _options.Entities, _options.ScoreThreshold, _options.AllowList, _options.AllowListMatch, ct)
+            .ConfigureAwait(false);
+        return _batchAnonymizer.Anonymize(list, detections, _options.BuildOperators(), _options.MergeEntitiesWithSpaces);
+    }
+
+    /// <summary>Asynchronous counterpart to the keyed overload of <c>AnonymizeBatch</c>; awaits async recognizers.</summary>
+    public async ValueTask<IReadOnlyDictionary<string, EngineResult>> AnonymizeBatchAsync(
+        IReadOnlyDictionary<string, string> records, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        var detections = await _batchAnalyzer
+            .AnalyzeAsync(records, _options.Language, _options.Entities, _options.ScoreThreshold, _options.AllowList, _options.AllowListMatch, ct)
+            .ConfigureAwait(false);
+        return _batchAnonymizer.Anonymize(records, detections, _options.BuildOperators(), _options.MergeEntitiesWithSpaces);
     }
 }

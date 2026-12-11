@@ -35,11 +35,19 @@ public sealed class PhoneRecognizer : EntityRecognizer
     /// <inheritdoc />
     public override IReadOnlyList<RecognizerResult> Analyze(string text, IReadOnlyList<string> entities)
     {
+        // the same number is usually valid in several regions; keep the first hit per span rather than
+        // building (and then de-duplicating) one result per region
+        var seen = new HashSet<(int Start, int End)>();
         var results = new List<RecognizerResult>();
         foreach (var region in _supportedRegions)
         {
             foreach (var match in _phoneUtil.FindNumbers(text, region, _leniency, long.MaxValue))
             {
+                if (!seen.Add((match.Start, match.Start + match.RawString.Length)))
+                {
+                    continue;
+                }
+
                 results.Add(new RecognizerResult(
                     entityType: SupportedEntities[0],
                     start: match.Start,

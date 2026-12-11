@@ -65,27 +65,37 @@ Console.WriteLine(result.AnonymizedText);
     <div>
       <p class="code-label">2. Per-entity operators + opt-in country pack</p>
 <pre><code>using TasmanianDevil;
+using TasmanianDevil.Anonymizer.Operators;
 
 var options = new PiiOptions
 {
     Countries = [PiiCountries.De],
     Operators = new Dictionary&lt;string, OperatorConfig&gt;
     {
-        ["EMAIL_ADDRESS"] = new("mask", new() { [OperatorParams.CharsToMask] = 6 }),
+        ["EMAIL_ADDRESS"] = new("mask", new Dictionary&lt;string, object&gt; { [OperatorParams.CharsToMask] = 6 }),
         ["CREDIT_CARD"]   = new("redact"),
-        ["DEFAULT"]       = new("encrypt", new() { [OperatorParams.Key] = key }),
+        ["US_SSN"]        = new("hash"),
     },
 };
 
-var engine = new PiiEngine(options);
-var deid   = engine.Deidentify(text);   // deid.IsReversible == true</code></pre>
+using var engine = new PiiEngine(options);
+var redacted = engine.Anonymize(text).Text;</code></pre>
     </div>
     <div>
       <p class="code-label">3. Reversible round-trip - encrypt out, restore exactly</p>
-<pre><code>// hand the opaque text to a third party, then decrypt it back byte-for-byte
+<pre><code>// encrypt every span, hand the opaque text to a third party, then decrypt it back
+using var engine = new PiiEngine(new PiiOptions
+{
+    Operators = new Dictionary&lt;string, OperatorConfig&gt;
+    {
+        ["DEFAULT"] = new("encrypt", new Dictionary&lt;string, object&gt; { [OperatorParams.Key] = key }),
+    },
+});
+var deid = engine.Deidentify(text);   // deid.IsReversible == true
+
 var decrypt = new Dictionary&lt;string, OperatorConfig&gt;
 {
-    ["DEFAULT"] = new("decrypt", new() { [OperatorParams.Key] = key }),
+    ["DEFAULT"] = new("decrypt", new Dictionary&lt;string, object&gt; { [OperatorParams.Key] = key }),
 };
 
 var restored = engine.Reidentify(deid, decrypt);
@@ -121,7 +131,7 @@ var restored = engine.Reidentify(deid, decrypt);
       </div>
       <div class="feature-card">
         <h3>Structured data</h3>
-        <p>Redact JSON by key path (allow / deny) preserving shape and non-string types, or infer PII columns in CSV/TSV and redact them consistently - reusing the same recognizers and operators.</p>
+        <p>Redact JSON by key path (allow / deny) preserving shape and non-string types, or redact CSV/TSV cell by cell - with the JSON key or column header used as detection context - reusing the same recognizers and operators.</p>
       </div>
       <div class="feature-card">
         <h3>Batch API</h3>
@@ -207,7 +217,7 @@ var anonymized = anonymizer.Anonymize(text, results, operators);
 
 // structured + batch reuse the very same recognizers and operators
 engine.AnonymizeJson(json, new JsonRedactionScope { IncludePaths = ["user.email"] });
-engine.AnonymizeCsv(header, rows);                 // infers which columns are PII
+engine.AnonymizeCsv(header, rows);                 // every cell, header as context
 engine.AnonymizeBatch(keyedRecords);               // aligned results per key</code></pre>
   </div>
 </section>
@@ -247,8 +257,10 @@ registry.AddRecognizer(ner);   // PERSON/LOCATION/... now join the same analyzer
     and street addresses have no checksum or fixed structure for the offline engine to validate. Both
     are <strong>detectors, not redactors</strong> - entity spans flow through the same
     analyzer/anonymizer pipeline as every other recognizer, so redaction always stays local. The engine
-    is async-first: a remote recognizer overrides <code>AnalyzeAsync</code>, fails open by default, and
-    is registered exactly like any other recognizer.
+    is async-first: a remote recognizer overrides <code>AnalyzeAsync</code> and is registered exactly
+    like any other recognizer. Both <strong>fail closed by default</strong> - an unreachable or failing
+    detector throws (after retrying transient errors) instead of returning text it never analyzed, and
+    the synchronous APIs refuse to run without it.
   </p>
 <pre><code>using TasmanianDevil.Remote;
 

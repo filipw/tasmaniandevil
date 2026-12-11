@@ -94,21 +94,24 @@ public sealed partial class WindowContextEnhancer : IContextAwareEnhancer
             return [];
         }
 
-        // find the token whose span covers matchStart, or the first token after it
-        var index = -1;
-        for (var i = 0; i < tokens.Count; i++)
+        // find the token whose span covers matchStart, or the first token after it. tokens are in
+        // text order, so this is a binary search rather than a scan per result.
+        var lo = 0;
+        var hi = tokens.Count;
+        while (lo < hi)
         {
-            if (matchStart < tokens[i].End)
+            var mid = (lo + hi) >>> 1;
+            if (matchStart < tokens[mid].End)
             {
-                index = i;
-                break;
+                hi = mid;
+            }
+            else
+            {
+                lo = mid + 1;
             }
         }
 
-        if (index < 0)
-        {
-            index = tokens.Count - 1;
-        }
+        var index = lo == tokens.Count ? tokens.Count - 1 : lo;
 
         var words = new List<string>();
 

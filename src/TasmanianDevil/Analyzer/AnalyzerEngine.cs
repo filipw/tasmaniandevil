@@ -38,6 +38,11 @@ public sealed class AnalyzerEngine
     public RecognizerRegistry Registry => _registry;
 
     /// <summary>Detects PII entities in <paramref name="text"/> for the given <paramref name="language"/>.</summary>
+    /// <exception cref="InvalidOperationException">
+    /// A selected recognizer is async-only (<see cref="EntityRecognizer.RequiresAsync"/>). Running
+    /// without it would silently skip whatever it detects, so use <see cref="AnalyzeAsync"/> instead.
+    /// </exception>
+    /// <exception cref="RecognizerTimeoutException">A recognizer pattern exceeded its match timeout.</exception>
     public IReadOnlyList<RecognizerResult> Analyze(
         string text,
         string language = "en",
@@ -47,7 +52,20 @@ public sealed class AnalyzerEngine
         AllowListMatch allowListMatch = AllowListMatch.Exact,
         IReadOnlyList<string>? context = null)
     {
+        ArgumentNullException.ThrowIfNull(text);
+
         var recognizers = _registry.GetRecognizers(language, entities);
+        foreach (var recognizer in recognizers)
+        {
+            if (recognizer.RequiresAsync)
+            {
+                throw new InvalidOperationException(
+                    $"Recognizer '{recognizer.Name}' only produces results asynchronously, so a synchronous " +
+                    "analysis would silently skip its detections. Use the async API (AnalyzeAsync, " +
+                    "AnonymizeAsync, AnonymizeJsonAsync, AnonymizeCsvAsync, AnonymizeBatchAsync) instead.");
+            }
+        }
+
         var effectiveEntities = EffectiveEntities(language, entities);
 
         var results = new List<RecognizerResult>();
@@ -70,6 +88,8 @@ public sealed class AnalyzerEngine
     /// call synchronously, so mixing sync and async recognizers in one registry costs nothing extra for
     /// the sync ones.
     /// </summary>
+    /// <exception cref="RecognizerTimeoutException">A recognizer pattern exceeded its match timeout.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled.</exception>
     public async ValueTask<IReadOnlyList<RecognizerResult>> AnalyzeAsync(
         string text,
         string language = "en",
@@ -80,12 +100,15 @@ public sealed class AnalyzerEngine
         IReadOnlyList<string>? context = null,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(text);
+
         var recognizers = _registry.GetRecognizers(language, entities);
         var effectiveEntities = EffectiveEntities(language, entities);
 
         var results = new List<RecognizerResult>();
         foreach (var recognizer in recognizers)
         {
+            ct.ThrowIfCancellationRequested();
             var current = await recognizer.AnalyzeAsync(text, effectiveEntities, ct).ConfigureAwait(false);
             if (current.Count > 0)
             {
@@ -94,6 +117,7 @@ public sealed class AnalyzerEngine
             }
         }
 
+        ct.ThrowIfCancellationRequested();
         return PostProcess(text, results, recognizers, scoreThreshold, allowList, allowListMatch, context);
     }
 

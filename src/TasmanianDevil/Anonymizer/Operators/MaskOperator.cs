@@ -1,7 +1,9 @@
 namespace TasmanianDevil.Anonymizer.Operators;
 
 /// <summary>
-/// Masks part of a PII span with a fixed character, from the start or the end.
+/// Masks part of a PII span with a fixed character, from the start or the end. Only
+/// <c>chars_to_mask</c> is required; <c>masking_char</c> defaults to <c>*</c> and <c>from_end</c> to
+/// <c>false</c>.
 /// </summary>
 public sealed class MaskOperator : IOperator
 {
@@ -34,15 +36,10 @@ public sealed class MaskOperator : IOperator
     /// <inheritdoc />
     public void Validate(IReadOnlyDictionary<string, object> parameters)
     {
-        var maskingChar = OperatorParams.Get<string>(parameters, OperatorParams.MaskingChar);
-        if (maskingChar is null)
+        if (parameters.TryGetValue(OperatorParams.MaskingChar, out var maskingChar) &&
+            (maskingChar is not string { Length: 1 }))
         {
-            throw new ArgumentException($"Invalid parameter: '{OperatorParams.MaskingChar}' is required.");
-        }
-
-        if (maskingChar.Length != 1)
-        {
-            throw new ArgumentException($"Invalid input, '{OperatorParams.MaskingChar}' must be a single character.");
+            throw new ArgumentException($"Invalid input, '{OperatorParams.MaskingChar}' must be a single-character string.");
         }
 
         if (!parameters.ContainsKey(OperatorParams.CharsToMask) || parameters[OperatorParams.CharsToMask] is not int charsToMask)
@@ -56,7 +53,7 @@ public sealed class MaskOperator : IOperator
             throw new ArgumentException($"Invalid input, '{OperatorParams.CharsToMask}' must be greater than zero.");
         }
 
-        if (!parameters.ContainsKey(OperatorParams.FromEnd) || parameters[OperatorParams.FromEnd] is not bool)
+        if (parameters.TryGetValue(OperatorParams.FromEnd, out var fromEnd) && fromEnd is not bool)
         {
             throw new ArgumentException($"Invalid parameter: '{OperatorParams.FromEnd}' must be a boolean.");
         }

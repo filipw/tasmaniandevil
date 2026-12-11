@@ -22,20 +22,10 @@ public class AuditRegressionTests
 {
     private static readonly string[] All = [];
 
-    // Regex.Matches is lazy, so a match timeout surfaces while ENUMERATING the MatchCollection.
-    // Guarding only the Matches() call let the exception escape all the way out of Analyze.
+    // The built-in patterns must not time out on text that made the old email/URL patterns
+    // backtrack quadratically.
     [Fact]
-    public void Analyze_ShouldNotThrow_WhenAPatternExceedsItsMatchTimeout()
-    {
-        var hostile = new string('a', 60) + "." + string.Concat(Enumerable.Repeat("a.", 600)) + "!";
-
-        var act = () => new PiiEngine().Analyze(hostile + " contact real@example.com");
-
-        act.Should().NotThrow<RegexMatchTimeoutException>();
-    }
-
-    [Fact]
-    public void Analyze_ShouldStillDetectOtherEntities_WhenOnePatternTimesOut()
+    public void Analyze_ShouldNotTimeOut_OnTextThatMadeTheOldUrlPatternBacktrack()
     {
         var hostile = new string('a', 60) + "." + string.Concat(Enumerable.Repeat("a.", 600)) + "!";
 
@@ -44,15 +34,21 @@ public class AuditRegressionTests
         results.Should().Contain(r => r.EntityType == PiiEntities.EmailAddress);
     }
 
+    // A pattern that does exceed its budget means PII it would have found is not redacted. That is
+    // reported to the caller as an error - never swallowed into a clean-looking result.
     [Fact]
-    public void OnRegexTimeout_ShouldBeInvoked_SoTheDetectionGapIsObservable()
+    public void Analyze_ShouldThrowRecognizerTimeoutException_WhenAPatternExceedsItsMatchTimeout()
     {
-        var recognizer = new TimeoutReportingRecognizer();
+        var recognizer = new CatastrophicRecognizer();
         var hostile = new string('a', 60) + "." + string.Concat(Enumerable.Repeat("a.", 600)) + "!";
 
-        recognizer.Analyze(hostile, All);
+        var act = () => recognizer.Analyze(hostile, All);
 
-        recognizer.Timeouts.Should().BeGreaterThan(0, "a skipped pattern means PII it would have found is not redacted");
+        var thrown = act.Should().Throw<RecognizerTimeoutException>().Which;
+        thrown.RecognizerName.Should().Be(recognizer.Name);
+        thrown.PatternName.Should().Be("catastrophic");
+        thrown.InnerException.Should().BeNull("RegexMatchTimeoutException.Input holds the analyzed text");
+        thrown.Message.Should().NotContain("aaaa", "the analyzed text must never leak into an exception message");
     }
 
     // IgnoreCase without CultureInvariant folds case using CultureInfo.CurrentCulture, so the same
@@ -242,7 +238,7 @@ public class AuditRegressionTests
         using var engine = new PiiEngine(new PiiOptions { Replacement = "[REDACTED]" });
         IReadOnlyList<string>[] rows = [["a@b.com"]];
 
-        var withOptions = engine.AnonymizeCsv(["m"], rows, new StructuredCsvOptions { SampleSize = 10 });
+        var withOptions = engine.AnonymizeCsv(["m"], rows, new StructuredCsvOptions { IncludeColumns = ["m"] });
 
         withOptions.Rows[0][0].Should().Be("[REDACTED]");
     }
@@ -367,17 +363,19 @@ public class AuditRegressionTests
         Text[result.Start..result.End].Should().Be("AB123456A");
     }
 
-    // age identifiers run 01-49 and 51-99; '>= 2' dropped 2001 plates and 29/79 were a time bomb
+    // age identifiers run 01-49 and 51-99; '>= 2' dropped 2001 plates and 29/79 were a time bomb.
+    // A plausible plate is only "not invalid" (null): the format has no checksum, so it is never
+    // promoted to certainty - it needs context to clear the threshold.
     [Theory]
-    [InlineData("AB01CDE", true)]
-    [InlineData("AB25CDE", true)]
-    [InlineData("AB30CDE", true)]
-    [InlineData("AB49CDE", true)]
-    [InlineData("AB51CDE", true)]
-    [InlineData("AB80CDE", true)]
+    [InlineData("AB01CDE", null)]
+    [InlineData("AB25CDE", null)]
+    [InlineData("AB30CDE", null)]
+    [InlineData("AB49CDE", null)]
+    [InlineData("AB51CDE", null)]
+    [InlineData("AB80CDE", null)]
     [InlineData("AB50CDE", false)]
     [InlineData("AB00CDE", false)]
-    public void UkVehicleRegistration_ShouldAcceptEveryRealAgeIdentifier(string plate, bool expected)
+    public void UkVehicleRegistration_ShouldAcceptEveryRealAgeIdentifier(string plate, bool? expected)
     {
         new UkVehicleRegistrationRecognizer().ValidateResult(plate).Should().Be(expected);
     }
@@ -548,18 +546,14 @@ public class AuditRegressionTests
         return System.Buffers.Text.Base64Url.EncodeToString(combined);
     }
 
-    private sealed class TimeoutReportingRecognizer : PatternRecognizer
+    private sealed class CatastrophicRecognizer : PatternRecognizer
     {
-        public TimeoutReportingRecognizer()
+        public CatastrophicRecognizer()
             : base(
                 "TEST_ENTITY",
                 patterns: [new Pattern("catastrophic", @"([a-z0-9.\-]{1,253}[.])+[a-z]{2,}(/[^\s]*)?", 0.5)],
                 timeout: TimeSpan.FromMilliseconds(50))
         {
         }
-
-        public int Timeouts { get; private set; }
-
-        protected override void OnRegexTimeout(Pattern pattern, RegexMatchTimeoutException exception) => Timeouts++;
     }
 }

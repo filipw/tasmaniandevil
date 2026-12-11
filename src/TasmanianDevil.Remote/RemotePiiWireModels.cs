@@ -28,8 +28,12 @@ internal sealed class RemotePiiDetectionRequest
 /// </summary>
 internal sealed class RemotePiiDetectionResponse
 {
+    /// <summary>
+    /// Required by the contract. Deliberately has no default: <c>null</c> here means the property was
+    /// absent (or null) in the response, which must not be read as "no entities found".
+    /// </summary>
     [JsonPropertyName("entities")]
-    public List<RemotePiiEntityDto> Entities { get; init; } = [];
+    public List<RemotePiiEntityDto?>? Entities { get; init; }
 
     [JsonPropertyName("redactedText")]
     public string? RedactedText { get; init; }

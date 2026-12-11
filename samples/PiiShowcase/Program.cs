@@ -2,7 +2,7 @@
 // A narrated, end-to-end tour of the offline PII detection + de-identification engine:
 //   1. detection breadth (generic + always-on US + opt-in country pack), scores, context boosting
 //   2. anonymization operators (replace/redact/mask/hash/encrypt<->deanonymize/keep/custom)
-//   3. structured JSON (path allow/deny) and CSV (column inference) redaction
+//   3. structured JSON (path allow/deny) and CSV (cell by cell, header as context) redaction
 //   4. batch over keyed records
 //   5. allow-list + per-entity operator config
 //   6. multilingual ONNX NER (PERSON/LOCATION/ORGANIZATION/DATE_TIME), gated on KYOTO_GLINER_*
@@ -52,7 +52,7 @@ var deanonymizer = new DeanonymizerEngine();
 Header("1. Detection breadth (generic + US + German pack)");
 
 const string breadthText =
-    "Email jane.doe@acme.com, SSN 078-05-1120, card 4012888888881881, " +
+    "Email jane.doe@acme.com, SSN 856-45-6789, card 4012888888881881, " +
     "IBAN DE89370400440532013000, VAT DE123456788, phone +1 415 555 0132.";
 
 Console.WriteLine($"  text: {breadthText}\n");
@@ -91,7 +91,7 @@ var anonymized = anonymizer.Anonymize(opsText, opsResults, operators);
 BeforeAfter(opsText, anonymized.Text);
 
 Console.WriteLine("\n  reversible round-trip (encrypt -> deanonymize):");
-const string secretText = "Patient Mary booked at mary@clinic.org on file 078-05-1120.";
+const string secretText = "Patient Mary booked at mary@clinic.org on file 856-45-6789.";
 var encryptOps = new Dictionary<string, OperatorConfig>
 {
     ["DEFAULT"] = new("encrypt", new Dictionary<string, object> { [OperatorParams.Key] = encryptKey }),
@@ -125,9 +125,9 @@ var customResult = anonymizer.Anonymize(opsText, analyzer.Analyze(opsText, langu
 BeforeAfter(opsText, customResult.Text);
 
 // ---------------------------------------------------------------------------
-// 3. structured data: JSON (path scope) + CSV (column inference)
+// 3. structured data: JSON (path scope) + CSV (every cell, header as context)
 // ---------------------------------------------------------------------------
-Header("3. Structured data (JSON path scope + CSV column inference)");
+Header("3. Structured data (JSON path scope + CSV cell by cell)");
 
 var structured = new StructuredEngine(analyzer);
 
@@ -140,19 +140,19 @@ const string json = """
     }
     """;
 
-Console.WriteLine("  JSON - redact only $.user.email (allowlist):");
+Console.WriteLine("  JSON - redact only the path user.email (allowlist):");
 var jsonScoped = structured.AnonymizeJson(
     json,
     new JsonRedactionScope { IncludePaths = ["user.email"] },
     writeIndented: true);
 Console.WriteLine(Indent(jsonScoped));
 
-Console.WriteLine("\n  CSV - column inference redacts PII columns, leaves benign ones:");
+Console.WriteLine("\n  CSV - every cell is analyzed with its header as context; benign cells are untouched:");
 var header = new[] { "name", "email", "card", "city" };
 string[][] rawRows =
 [
     ["Acme Ltd", "ada@acme.com", "4012888888881881", "Berlin"],
-    ["Globex", "ed@globex.com", "4012888888881881", "Oslo"],
+    ["Globex", "ask for ed@globex.com", "", "Oslo"],
     ["Initech", "pp@initech.com", "4012888888881881", "Madrid"],
 ];
 var rows = rawRows.Select(r => (IReadOnlyList<string>)r).ToList();
@@ -160,7 +160,7 @@ var csv = structured.AnonymizeCsv(header, rows);
 Console.WriteLine($"  {string.Join(" | ", header)}");
 foreach (var row in csv.Rows)
     Console.WriteLine($"  {string.Join(" | ", row)}");
-Console.WriteLine($"  inferred PII columns: {string.Join(", ", csv.ColumnEntities.Select(kvp => $"{kvp.Key}={kvp.Value}"))}");
+Console.WriteLine($"  columns with detections: {string.Join(", ", csv.ColumnEntities.Select(kvp => $"{kvp.Key}={kvp.Value}"))}");
 
 // ---------------------------------------------------------------------------
 // 4. batch over keyed records

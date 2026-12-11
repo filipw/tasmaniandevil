@@ -30,18 +30,55 @@ public sealed class RemotePiiOptions
     public string? AuthHeaderValue { get; init; }
 
     /// <summary>
-    /// Per-request timeout, enforced by <see cref="RemotePiiRecognizer"/> via a linked cancellation
-    /// token independent of the caller's token. Defaults to 10 seconds.
+    /// Timeout for one whole <see cref="RemotePiiRecognizer.AnalyzeAsync"/> call - every retry
+    /// included - enforced via a linked cancellation token independent of the caller's token. Defaults
+    /// to 10 seconds. When it elapses the recognizer throws a <see cref="TimeoutException"/> (not an
+    /// <see cref="OperationCanceledException"/>, which hosts commonly treat as a benign client abort),
+    /// unless <see cref="FailOpen"/> is enabled.
     /// </summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// When <c>true</c> (default), a remote failure (exception, non-success response, or timeout) is
-    /// swallowed and the recognizer returns no results for this request, so local-only recognizers
-    /// still redact structured PII. When <c>false</c>, the failure propagates instead. Cancellation of
-    /// the caller's own token always propagates regardless of this setting.
+    /// How many times <see cref="HttpPiiDetectionClient"/> re-sends a request that failed with HTTP 429,
+    /// a 5xx status or a transport-level <see cref="HttpRequestException"/>. Defaults to <c>2</c> (so at
+    /// most three attempts); <c>0</c> disables retries. Other 4xx responses are never retried. The wait
+    /// before a retry honours the response's <c>Retry-After</c> header (delta-seconds or HTTP-date) and
+    /// otherwise backs off exponentially, in both cases capped by <see cref="MaxRetryDelay"/>. Unused by
+    /// a custom <see cref="IPiiDetectionClient"/>.
     /// </summary>
-    public bool FailOpen { get; init; } = true;
+    public int MaxRetries { get; init; } = 2;
+
+    /// <summary>
+    /// Upper bound on any single wait between retries, so a large or hostile <c>Retry-After</c> value
+    /// cannot stall the caller. Defaults to 5 seconds. Retries are additionally bounded by the caller's
+    /// cancellation token and, through <see cref="RemotePiiRecognizer"/>, by <see cref="Timeout"/>.
+    /// </summary>
+    public TimeSpan MaxRetryDelay { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// When <c>false</c> (default), every failure to obtain an answer from the remote detector
+    /// propagates as an exception, so the caller can never mistake "detection did not run" for "no PII
+    /// found".
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Setting this to <c>true</c> is an explicit opt-in to <b>leaking PII when the detector is
+    /// unavailable</b>: on a transient failure - a timeout, HTTP 429 or 5xx once retries are exhausted,
+    /// or a network error - <see cref="RemotePiiRecognizer"/> returns no results, and everything only
+    /// the remote detector would have found (names, addresses, ...) is passed through un-redacted. Only
+    /// local recognizers still apply. If you enable it, also set <see cref="OnError"/>; without it the
+    /// degradation is completely silent.
+    /// </para>
+    /// <para>
+    /// Regardless of this setting, non-transient failures always throw: authentication, authorization
+    /// and other 4xx request errors (400, 401, 403, 404, ...), responses that do not follow the wire
+    /// contract, and any exception from a custom <see cref="IPiiDetectionClient"/> that is not a
+    /// <see cref="TimeoutException"/>, a transport-level or 429/5xx <see cref="HttpRequestException"/>,
+    /// or a <see cref="RemotePiiException"/> flagged <see cref="RemotePiiException.IsTransient"/>. So
+    /// does cancellation of the caller's own token.
+    /// </para>
+    /// </remarks>
+    public bool FailOpen { get; init; }
 
     /// <summary>
     /// Optional remapping from the remote detector's entity type strings to canonical entity types
@@ -62,8 +99,9 @@ public sealed class RemotePiiOptions
     public bool RequestRedactedTextPassthrough { get; init; }
 
     /// <summary>
-    /// Optional callback invoked with the exception whenever a remote call fails and is swallowed by
-    /// <see cref="FailOpen"/>. Use for logging/telemetry without imposing a logging dependency here.
+    /// Optional callback invoked with the exception whenever a transient remote failure is swallowed
+    /// because <see cref="FailOpen"/> is enabled. Use for logging/telemetry without imposing a logging
+    /// dependency here. Not invoked for failures that propagate.
     /// </summary>
     public Action<Exception>? OnError { get; init; }
 }

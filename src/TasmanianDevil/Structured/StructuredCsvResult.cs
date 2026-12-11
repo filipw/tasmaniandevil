@@ -2,7 +2,7 @@ namespace TasmanianDevil.Structured;
 
 /// <summary>
 /// The result of <see cref="StructuredEngine.AnonymizeCsv"/>: the (unchanged) header, the redacted
-/// rows, and the dominant entity type inferred for each column that was redacted.
+/// rows, and the most common entity type detected in each column where anything was redacted.
 /// </summary>
 public sealed class StructuredCsvResult
 {
@@ -20,9 +20,12 @@ public sealed class StructuredCsvResult
     /// <summary>The header row, unchanged.</summary>
     public IReadOnlyList<string> Header { get; }
 
-    /// <summary>The redacted data rows, aligned with <see cref="Header"/>.</summary>
+    /// <summary>The redacted data rows, each with the same number of cells as the corresponding input row.</summary>
     public IReadOnlyList<IReadOnlyList<string>> Rows { get; }
 
-    /// <summary>The dominant entity type inferred for each column that was treated as PII.</summary>
+    /// <summary>
+    /// For each named column in which at least one cell was redacted, the entity type detected most
+    /// often. Columns without any detection - and cells beyond the header's width - are not listed.
+    /// </summary>
     public IReadOnlyDictionary<string, string> ColumnEntities { get; }
 }

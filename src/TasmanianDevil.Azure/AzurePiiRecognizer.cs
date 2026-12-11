@@ -7,9 +7,13 @@ namespace TasmanianDevil.Azure;
 /// <see cref="AzurePiiClient"/>. Purely async: <see cref="Analyze"/> returns no results, so the
 /// synchronous <c>AnalyzerEngine.Analyze</c> path silently skips this recognizer; only
 /// <see cref="AnalyzeAsync"/> (via <c>AnalyzerEngine.AnalyzeAsync</c>) calls out to Azure.
-/// Fails open by default (see <see cref="AzurePiiOptions.FailOpen"/>): a remote failure yields no
-/// results rather than throwing, so local recognizers still redact what they can.
 /// </summary>
+/// <remarks>
+/// Fails closed by default: if Azure cannot be reached, rejects the request, times out or answers
+/// with anything but a complete result, <see cref="AnalyzeAsync"/> throws, so a failed detection can
+/// never be mistaken for "no PII found". <see cref="AzurePiiOptions.FailOpen"/> is an explicit opt-in
+/// that swallows transient failures only (timeouts, 429/5xx after retries, network errors).
+/// </remarks>
 public sealed class AzurePiiRecognizer : EntityRecognizer, IDisposable
 {
     private readonly AzurePiiClient _client;
@@ -49,10 +53,29 @@ public sealed class AzurePiiRecognizer : EntityRecognizer, IDisposable
     /// <inheritdoc />
     public override IReadOnlyList<RecognizerResult> Analyze(string text, IReadOnlyList<string> entities) => [];
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Sends <paramref name="text"/> to Azure AI Language and maps the returned entities to
+    /// <see cref="RecognizerResult"/>s. A null, empty or whitespace-only text yields no results without
+    /// any call to the service.
+    /// </summary>
+    /// <exception cref="AzurePiiException">
+    /// Azure rejected the request or a document, or answered without a complete result.
+    /// </exception>
+    /// <exception cref="TimeoutException">
+    /// The call did not complete within <see cref="AzurePiiOptions.Timeout"/> (and the caller's own
+    /// token was not canceled).
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled.</exception>
     public override async ValueTask<IReadOnlyList<RecognizerResult>> AnalyzeAsync(
         string text, IReadOnlyList<string> entities, CancellationToken ct = default)
     {
+        // nothing to detect, and Azure rejects blank documents - which fail-closed would turn into an
+        // exception for perfectly ordinary input
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return [];
+        }
+
         // Azure's own category filter (AzurePiiOptions.PiiCategories) is fixed per client, not
         // per-call; still guard against being asked for nothing this recognizer supports
         var requested = FilterSupported(entities);
@@ -74,8 +97,28 @@ public sealed class AzurePiiRecognizer : EntityRecognizer, IDisposable
             // the caller's own token was canceled, not our internal timeout - always propagate
             throw;
         }
-        catch (Exception ex) when (_options.FailOpen)
+        catch (OperationCanceledException ex)
         {
+            // our timeout (or the HttpClient's own) fired, not the caller: surfacing that as a
+            // cancellation would look like a benign client abort to the host, so name it for what it is
+            var timeout = new TimeoutException(
+                timeoutCts.IsCancellationRequested
+                    ? $"Azure AI Language PII detection did not complete within the configured timeout of {_options.Timeout}."
+                    : "Azure AI Language PII detection was aborted by the HTTP transport before it completed.",
+                ex);
+
+            if (!_options.FailOpen)
+            {
+                throw timeout;
+            }
+
+            _options.OnError?.Invoke(timeout);
+            return [];
+        }
+        catch (Exception ex) when (_options.FailOpen && AzureRetryPolicy.IsTransient(ex))
+        {
+            // explicit opt-in, transient conditions only: authentication/request errors, document
+            // errors and malformed responses are not caught here and always propagate
             _options.OnError?.Invoke(ex);
             return [];
         }
@@ -94,11 +137,14 @@ public sealed class AzurePiiRecognizer : EntityRecognizer, IDisposable
 
         foreach (var entity in entities)
         {
-            // guard against a misbehaving service returning offsets outside the analyzed text, which
-            // would otherwise throw when the anonymizer/context enhancer slices text[Start..End]
-            if (entity.Offset < 0 || entity.Length <= 0 || entity.Offset + entity.Length > text.Length)
+            // the client validates spans per document; this is the last line of defence before the
+            // anonymizer slices text[Start..End]. The check must not compute Offset + Length, which
+            // overflows for a huge Length and passes
+            if (!AzureTextChunker.IsValidSpan(entity.Offset, entity.Length, text.Length))
             {
-                continue;
+                throw new AzurePiiException(
+                    code: null,
+                    "Azure AI Language returned an entity whose offset and length do not fit the analyzed text; refusing to treat the text as analyzed.");
             }
 
             if (_options.ConfidenceThreshold is { } threshold && entity.ConfidenceScore < threshold)

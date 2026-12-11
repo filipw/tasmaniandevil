@@ -3,21 +3,13 @@ using TasmanianDevil.Anonymizer.Operators;
 namespace TasmanianDevil.Structured;
 
 /// <summary>
-/// Configures column-wise CSV/TSV redaction: which columns are processed, how many cells are sampled
-/// to infer whether a column carries PII, and the per-entity anonymization operators.
+/// Configures CSV/TSV redaction: which columns are processed and the per-entity anonymization
+/// operators. Every cell of a processed column is analyzed on its own - there is no sampling or
+/// per-column inference, so a value is never left in place merely because most of its column looked
+/// benign.
 /// </summary>
 public sealed record StructuredCsvOptions
 {
-    /// <summary>Number of cells sampled per column to infer whether the column carries PII. Defaults to 100.</summary>
-    public int SampleSize { get; init; } = 100;
-
-    /// <summary>
-    /// Minimum fraction of non-empty sampled cells that must contain a detection for a column to be
-    /// treated as a PII column. Column inference suppresses redaction of mostly-benign columns even
-    /// when an individual cell happens to look like PII. Defaults to 0.5.
-    /// </summary>
-    public double MinPiiCellRatio { get; init; } = 0.5;
-
     /// <summary>
     /// Per-entity anonymization operators (with an optional <c>DEFAULT</c>). When null, every detected
     /// entity is replaced with its <c>&lt;ENTITY_TYPE&gt;</c> tag.
@@ -25,10 +17,16 @@ public sealed record StructuredCsvOptions
     public IReadOnlyDictionary<string, OperatorConfig>? Operators { get; init; }
 
     /// <summary>
-    /// When set, only these columns are redacted, bypassing inference (an explicit allowlist).
+    /// When set, only these columns are processed (an explicit allowlist) and every other named column
+    /// is left untouched. Names are matched exactly against the header; a name that is not in the
+    /// header is an error rather than a silently ignored entry. Cells beyond the header's width have no
+    /// name and are always processed.
     /// </summary>
     public IReadOnlyList<string>? IncludeColumns { get; init; }
 
-    /// <summary>Columns that are never redacted (a denylist), even if inference would flag them.</summary>
+    /// <summary>
+    /// Columns that are never processed (a denylist). Takes precedence over
+    /// <see cref="IncludeColumns"/>. A name that is not in the header is an error.
+    /// </summary>
     public IReadOnlyList<string>? ExcludeColumns { get; init; }
 }

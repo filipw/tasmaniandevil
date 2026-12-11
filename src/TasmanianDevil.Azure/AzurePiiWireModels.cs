@@ -58,7 +58,10 @@ internal sealed class AzureDocumentInput
     public required string Text { get; init; }
 }
 
-/// <summary>Wire response body: <c>{ "kind", "results": { "documents", "errors", "modelVersion" } }</c>.</summary>
+/// <summary>
+/// Wire response body: <c>{ "kind", "results": { "documents", "errors", "modelVersion" } }</c>. A
+/// request-level failure carries <c>{ "error": { ... } }</c> instead of <c>results</c>.
+/// </summary>
 internal sealed class AzureAnalyzeTextResponse
 {
     [JsonPropertyName("kind")]
@@ -66,15 +69,18 @@ internal sealed class AzureAnalyzeTextResponse
 
     [JsonPropertyName("results")]
     public AzurePiiResults? Results { get; init; }
+
+    [JsonPropertyName("error")]
+    public AzureErrorDetail? Error { get; init; }
 }
 
 internal sealed class AzurePiiResults
 {
     [JsonPropertyName("documents")]
-    public List<AzurePiiDocumentResult> Documents { get; init; } = [];
+    public List<AzurePiiDocumentResult?>? Documents { get; init; }
 
     [JsonPropertyName("errors")]
-    public List<AzureDocumentError> Errors { get; init; } = [];
+    public List<AzureDocumentError?>? Errors { get; init; }
 
     [JsonPropertyName("modelVersion")]
     public string? ModelVersion { get; init; }
@@ -90,6 +96,11 @@ internal sealed class AzureDocumentError
     public AzureErrorDetail? Error { get; init; }
 }
 
+/// <summary>
+/// The service error object. The top-level <see cref="Code"/> is a broad class (typically just
+/// <c>InvalidArgument</c>); the specific reason - <c>InvalidDocument</c>, <c>UnsupportedLanguageCode</c>,
+/// ... - is in the (possibly nested) <see cref="InnerError"/>.
+/// </summary>
 internal sealed class AzureErrorDetail
 {
     [JsonPropertyName("code")]
@@ -97,6 +108,36 @@ internal sealed class AzureErrorDetail
 
     [JsonPropertyName("message")]
     public string? Message { get; init; }
+
+    [JsonPropertyName("innererror")]
+    public AzureErrorDetail? InnerError { get; init; }
+
+    /// <summary>
+    /// Returns the most specific code and message: those of the deepest <c>innererror</c> that has
+    /// them, falling back level by level to the outer error.
+    /// </summary>
+    public (string? Code, string? Message) Innermost()
+    {
+        var code = Code;
+        var message = Message;
+
+        // depth-bounded so a pathological response cannot keep this walking
+        var current = InnerError;
+        for (var depth = 0; current is not null && depth < 8; depth++, current = current.InnerError)
+        {
+            if (!string.IsNullOrWhiteSpace(current.Code))
+            {
+                code = current.Code;
+            }
+
+            if (!string.IsNullOrWhiteSpace(current.Message))
+            {
+                message = current.Message;
+            }
+        }
+
+        return (code, message);
+    }
 }
 
 internal sealed class AzurePiiDocumentResult
@@ -108,7 +149,7 @@ internal sealed class AzurePiiDocumentResult
     public string? RedactedText { get; init; }
 
     [JsonPropertyName("entities")]
-    public List<AzurePiiEntityDto> Entities { get; init; } = [];
+    public List<AzurePiiEntityDto?>? Entities { get; init; }
 }
 
 /// <summary>Wire representation of a single detected entity, before <see cref="AzurePiiOptions.CategoryMap"/> is applied.</summary>

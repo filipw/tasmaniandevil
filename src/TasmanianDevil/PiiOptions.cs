@@ -59,9 +59,6 @@ public sealed class PiiOptions
     /// <summary>How <see cref="AllowList"/> entries are interpreted. Defaults to exact match.</summary>
     public AllowListMatch AllowListMatch { get; init; } = AllowListMatch.Exact;
 
-    /// <summary>Conflict resolution strategy for overlapping entities.</summary>
-    public ConflictResolutionStrategy ConflictResolution { get; init; } = ConflictResolutionStrategy.MergeSimilarOrContained;
-
     /// <summary>
     /// When <c>true</c> (default), adjacent entities of the same type separated only by spaces are
     /// merged into a single span before anonymization. That is what keeps a multi-token name

@@ -429,3 +429,5 @@ FodyWeavers.xsd
 *.msp
 CLAUDE.md
 .DS_Store
+CODE_REVIEW_*
+.DS_Store
