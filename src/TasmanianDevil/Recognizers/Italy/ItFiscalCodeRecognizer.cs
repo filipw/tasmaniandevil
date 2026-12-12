@@ -4,19 +4,26 @@ namespace TasmanianDevil.Recognizers.Italy;
 
 /// <summary>
 /// Recognizes the Italian fiscal code (Codice Fiscale) using regex plus the alphabetic mod-26 control
-/// character. A matching control character promotes the score; a mismatch keeps the base score.
+/// character. A matching control character promotes the score; a mismatch keeps the base score,
+/// which is below the default threshold, so the code then needs a context word. The code is matched
+/// as a token of its own, never inside a longer run of letters and digits.
 /// </summary>
 public sealed class ItFiscalCodeRecognizer : PatternRecognizer
 {
+    private const int CodeLength = 16;
+
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
         new Pattern(
             "Fiscal Code",
-            @"(?i)((?:[A-Z][AEIOU][AEIOUX]|[AEIOU]X{2}|[B-DF-HJ-NP-TV-Z]{2}[A-Z]){2}(?:[\dLMNP-V]{2}(?:[A-EHLMPR-T](?:[04LQ][1-9MNP-V]|[15MR][\dLMNP-V]|[26NS][0-8LMNP-U])|[DHPS][37PT][0L]|[ACELMRT][37PT][01LM]|[AC-EHLMPR-T][26NS][9V])|(?:[02468LNQSU][048LQU]|[13579MPRTV][26NS])B[26NS][9V])(?:[A-MZ][1-9MNP-V][\dLMNP-V]{2}|[A-M][0L](?:[1-9MNP-V][\dLMNP-V]|[0L][1-9MNP-V]))[A-Z])",
+            @"(?<![A-Za-z0-9])(?i)((?:[A-Z][AEIOU][AEIOUX]|[AEIOU]X{2}|[B-DF-HJ-NP-TV-Z]{2}[A-Z]){2}(?:[\dLMNP-V]{2}(?:[A-EHLMPR-T](?:[04LQ][1-9MNP-V]|[15MR][\dLMNP-V]|[26NS][0-8LMNP-U])|[DHPS][37PT][0L]|[ACELMRT][37PT][01LM]|[AC-EHLMPR-T][26NS][9V])|(?:[02468LNQSU][048LQU]|[13579MPRTV][26NS])B[26NS][9V])(?:[A-MZ][1-9MNP-V][\dLMNP-V]{2}|[A-M][0L](?:[1-9MNP-V][\dLMNP-V]|[0L][1-9MNP-V]))[A-Z])(?![A-Za-z0-9])",
             0.3),
     ];
 
-    private static readonly IReadOnlyList<string> DefaultContext = ["codice fiscale", "cf"];
+    private static readonly IReadOnlyList<string> DefaultContext =
+    [
+        "codice fiscale", "cod. fiscale", "cod. fisc", "cf", "c.f", "fiscal code", "tax code",
+    ];
 
     private static readonly Dictionary<char, int> OddValues = new()
     {
@@ -33,14 +40,20 @@ public sealed class ItFiscalCodeRecognizer : PatternRecognizer
     {
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns <c>true</c> when <paramref name="patternText"/> is sixteen ASCII letters and digits
+    /// whose last letter is the control character of the fifteen before it, and <c>null</c> (keep the
+    /// pattern score) otherwise. Never throws.
+    /// </summary>
+    /// <param name="patternText">The matched text.</param>
     public override bool? ValidateResult(string patternText)
     {
-        var text = patternText.ToUpperInvariant();
-        if (text.Length < 2)
+        if (patternText is null || patternText.Length != CodeLength || !patternText.All(char.IsAsciiLetterOrDigit))
         {
             return null;
         }
+
+        var text = patternText.ToUpperInvariant();
 
         var control = text[^1];
         var body = text[..^1];

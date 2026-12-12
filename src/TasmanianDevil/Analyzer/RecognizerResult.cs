@@ -72,20 +72,6 @@ public sealed class RecognizerResult
     /// <summary>Returns <c>true</c> if both results span the exact same indices.</summary>
     public bool EqualIndices(RecognizerResult other) => Start == other.Start && End == other.End;
 
-    /// <summary>
-    /// Returns <c>true</c> if this result conflicts with <paramref name="other"/>: same indices but
-    /// lower-or-equal score, or contained within the other.
-    /// </summary>
-    public bool HasConflict(RecognizerResult other)
-    {
-        if (EqualIndices(other))
-        {
-            return Score <= other.Score;
-        }
-
-        return other.Contains(this);
-    }
-
     /// <inheritdoc />
     public override string ToString() =>
         $"type: {EntityType}, start: {Start}, end: {End}, score: {Score}";

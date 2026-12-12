@@ -17,11 +17,14 @@ public class CountryRecognizerTests
 
     // --- US ---
 
+    // a one-digit checksum passes for one number in ten, so a pass no longer promotes these three to
+    // full confidence (review finding GEN-9): the match keeps its pattern score and needs context.
+    // A failing checksum still drops it.
     [Fact]
     public void ShouldValidateAbaRouting_WhenChecksumValid()
     {
         var r = new AbaRoutingRecognizer();
-        r.Analyze("122105155", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("122105155", All).Should().ContainSingle().Which.Score.Should().Be(0.05);
         r.Analyze("122105156", All).Should().BeEmpty();
     }
 
@@ -29,7 +32,7 @@ public class CountryRecognizerTests
     public void ShouldValidateNpi_WhenLuhnValid()
     {
         var r = new UsNpiRecognizer();
-        r.Analyze("1234567893", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("1234567893", All).Should().ContainSingle().Which.Score.Should().Be(0.1);
         r.Analyze("1234567890", All).Should().BeEmpty();
         r.Analyze("1111111111", All).Should().BeEmpty(); // degenerate body invalidated
     }
@@ -38,7 +41,7 @@ public class CountryRecognizerTests
     public void ShouldValidateMedicalLicense_WhenDeaChecksumValid()
     {
         var r = new MedicalLicenseRecognizer();
-        r.Analyze("AB1234563", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("AB1234563", All).Should().ContainSingle().Which.Score.Should().Be(0.35);
         r.Analyze("AB1234560", All).Should().BeEmpty();
     }
 
@@ -47,8 +50,10 @@ public class CountryRecognizerTests
     [Fact]
     public void ShouldValidateNhs_WhenMod11Valid()
     {
+        // a passing mod-11 digit abstains rather than promoting: one ten-digit number in eleven
+        // passes it, so the match keeps its below-threshold score and needs context
         var r = new UkNhsRecognizer();
-        r.Analyze("943 476 5919", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("943 476 5919", All).Should().ContainSingle().Which.Score.Should().BeLessThan(0.4);
         r.Analyze("943 476 5918", All).Should().BeEmpty();
     }
 
@@ -61,10 +66,23 @@ public class CountryRecognizerTests
     }
 
     [Fact]
-    public void ShouldValidateVehicleRegistration_WhenCurrentAgeInRange()
+    public void ShouldKeepBaseScoreForVehicleRegistration_WhenCurrentAgeInRange()
+    {
+        // an in-range age identifier proves nothing (the pattern nearly enforces it already), so the
+        // match keeps its below-threshold base score instead of being promoted to full confidence
+        var r = new UkVehicleRegistrationRecognizer();
+        r.ValidateResult("AB51ABC").Should().BeNull();
+        r.Analyze("AB51ABC", All).Should().ContainSingle().Which.Score.Should().Be(0.3);
+    }
+
+    [Theory]
+    [InlineData("AB50ABC")]
+    [InlineData("AB00ABC")]
+    public void ShouldDropVehicleRegistration_WhenCurrentAgeOutOfRange(string plate)
     {
         var r = new UkVehicleRegistrationRecognizer();
-        r.Analyze("AB51ABC", All).Should().Contain(x => x.Score == EntityRecognizer.MaxScore);
+        r.ValidateResult(plate).Should().Be(false);
+        r.Analyze(plate, All).Should().BeEmpty();
     }
 
     // --- Germany ---
@@ -72,8 +90,9 @@ public class CountryRecognizerTests
     [Fact]
     public void ShouldValidateTaxId_WhenMod1110Valid()
     {
+        // a passing check digit abstains rather than promoting; a failing one drops the match
         var r = new DeTaxIdRecognizer();
-        r.Analyze("86095742719", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("86095742719", All).Should().ContainSingle().Which.Score.Should().BeLessThan(0.4);
         r.Analyze("86095742711", All).Should().BeEmpty();
     }
 
@@ -85,32 +104,42 @@ public class CountryRecognizerTests
         r.Analyze("15070649C104", All).Should().BeEmpty();
     }
 
+    // the official Mustermann specimens: a nine-character serial plus a separate ICAO check digit
     [Theory]
-    [InlineData("L01X00T44")]
-    [InlineData("C01X00T41")]
-    public void ShouldValidateIdDocument_WhenCheckDigitValid(string serial)
+    [InlineData("L01X00T471")]
+    [InlineData("C01X00T478")]
+    [InlineData("T220001293")]
+    public void ShouldKeepIdDocument_WhenCheckDigitValid(string serialWithCheckDigit)
     {
-        // Personalausweis and Reisepass serials share one format, so one recognizer covers both
+        // Personalausweis and Reisepass serials share one format, so one recognizer covers both.
+        // A passing mod-10 digit keeps the pattern score (above the default threshold) but is not
+        // promoted to full confidence
         var r = new DeIdDocumentRecognizer();
-        r.Analyze(serial, All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.ValidateResult(serialWithCheckDigit).Should().BeNull();
+        r.Analyze(serialWithCheckDigit, All).Should().ContainSingle().Which.Score.Should().Be(0.5);
     }
 
     [Theory]
-    [InlineData("L01X00T45")]
-    [InlineData("C01X00T42")]
-    public void ShouldDropIdDocument_WhenCheckDigitInvalid(string serial)
+    [InlineData("L01X00T472")]
+    [InlineData("C01X00T471")]
+    [InlineData("T220001290")]
+    public void ShouldDropIdDocument_WhenCheckDigitInvalid(string serialWithCheckDigit)
     {
-        new DeIdDocumentRecognizer().Analyze(serial, All).Should().BeEmpty();
+        var r = new DeIdDocumentRecognizer();
+        r.ValidateResult(serialWithCheckDigit).Should().Be(false);
+        r.Analyze(serialWithCheckDigit, All).Should().BeEmpty();
     }
 
-    [Fact]
-    public void ShouldKeepLegacyIdCard_WhenTFormat()
+    [Theory]
+    [InlineData("L01X00T47")]
+    [InlineData("C01X00T47")]
+    [InlineData("T22000129")]
+    public void ShouldKeepBareIdDocumentSerialBelowThreshold_BecauseItHasNoCheckDigit(string serial)
     {
-        // legacy "T + 8 digits" predates the check digit and keeps its base score
+        // the nine-character serial carries no check digit, so it only surfaces with context
         var r = new DeIdDocumentRecognizer();
-        var results = r.Analyze("T22000124", All);
-        results.Should().ContainSingle();
-        results[0].Score.Should().BeLessThan(EntityRecognizer.MaxScore);
+        r.ValidateResult(serial).Should().BeNull();
+        r.Analyze(serial, All).Should().ContainSingle().Which.Score.Should().BeLessThan(0.4);
     }
 
     [Fact]
@@ -120,10 +149,10 @@ public class CountryRecognizerTests
         // confidence, and anonymization picked between them by registration order
         using var engine = new PiiEngine(new PiiOptions { Countries = [PiiCountries.De] });
 
-        var results = engine.Analyze("Ausweisnummer L01X00T44 vorgelegt");
+        var results = engine.Analyze("Ausweisnummer L01X00T471 vorgelegt");
 
         results.Should().ContainSingle().Which.EntityType.Should().Be(PiiEntities.DeIdDocument);
-        engine.Anonymize("Ausweisnummer L01X00T44 vorgelegt").Text
+        engine.Anonymize("Ausweisnummer L01X00T471 vorgelegt").Text
             .Should().Be($"Ausweisnummer <{PiiEntities.DeIdDocument}> vorgelegt");
     }
 
@@ -142,8 +171,9 @@ public class CountryRecognizerTests
     [Fact]
     public void ShouldValidateAadhaar_WhenVerhoeffValid()
     {
+        // a passing Verhoeff digit abstains rather than promoting; a failing one drops the match
         var r = new InAadhaarRecognizer();
-        r.Analyze("234123412346", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("234123412346", All).Should().ContainSingle().Which.Score.Should().BeLessThan(0.4);
         r.Analyze("234123412347", All).Should().BeEmpty();
         r.Analyze("200000000002", All).Should().BeEmpty(); // palindrome rejected
     }
@@ -153,7 +183,7 @@ public class CountryRecognizerTests
     {
         var r = new InGstinRecognizer();
         r.Analyze("27AAPFU0939F1ZV", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
-        r.Analyze("99AAPFU0939F1ZV", All).Should().BeEmpty(); // state code out of range
+        r.Analyze("39AAPFU0939F1ZV", All).Should().BeEmpty(); // state code out of range
     }
 
     [Fact]
@@ -187,8 +217,9 @@ public class CountryRecognizerTests
     [Fact]
     public void ShouldValidateVatCode_WhenChecksumValid()
     {
+        // a passing Luhn digit abstains rather than promoting; a failing one drops the match
         var r = new ItVatCodeRecognizer();
-        r.Analyze("07643520567", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("07643520567", All).Should().ContainSingle().Which.Score.Should().BeLessThan(0.4);
         r.Analyze("07643520568", All).Should().BeEmpty();
     }
 

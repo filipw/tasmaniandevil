@@ -224,6 +224,19 @@ section.alt > .section-inner {
   letter-spacing: -0.01em;
 }
 
+.install-strip .install-note {
+  margin-top: 1rem;
+  font-size: 0.875rem;
+  color: var(--color-text-secondary);
+}
+
+.install-strip .install-note code {
+  font-size: inherit;
+  padding: 0.1em 0.4em;
+  border-radius: 4px;
+  display: inline;
+}
+
 /* ── Code blocks ─────────────────────────────────────── */
 
 pre {

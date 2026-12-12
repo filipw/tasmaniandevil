@@ -106,8 +106,10 @@ public class PiiEngineTests
     {
         var engine = PiiEngine.Create("en", "in");
 
-        // Aadhaar (Verhoeff-valid) is only detected when the india pack is enabled
-        engine.Anonymize("234123412346").Text.Should().Be("<IN_AADHAAR>");
+        // Aadhaar is only detected when the india pack is enabled. The Verhoeff digit alone does not
+        // make a bare 12-digit number an Aadhaar number, so the label is part of the text
+        engine.Anonymize("Aadhaar 234123412346").Text.Should().Be("Aadhaar <IN_AADHAAR>");
+        new PiiEngine().Anonymize("Aadhaar 234123412346").Text.Should().NotContain("<IN_AADHAAR>");
     }
 
     [Fact]

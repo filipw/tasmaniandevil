@@ -34,29 +34,40 @@ public static class PiiRecognizers
     /// </summary>
     /// <param name="language">The analysis language assigned to every recognizer.</param>
     /// <param name="countries">Additional country packs to enable, or null for none beyond US.</param>
+    /// <exception cref="ArgumentException">A country code is null or not one of <see cref="SupportedCountries"/>.</exception>
     public static RecognizerRegistry CreateRegistry(string language = "en", IReadOnlyList<string>? countries = null)
     {
-        var recognizers = new List<EntityRecognizer>(CreateDefault(language));
-
-        if (countries is { Count: > 0 })
+        // dedup on the resolved pack, not the raw code, so aliases (e.g. "gb"/"uk") and the
+        // always-on US pack are never added twice
+        var packs = new List<string> { PiiCountries.Us };
+        foreach (var country in countries ?? [])
         {
-            // dedup on the resolved pack, not the raw code, so aliases (e.g. "gb"/"uk") and the
-            // always-on US pack are never added twice
-            var seen = new HashSet<string>(StringComparer.Ordinal) { PiiCountries.Us };
-            foreach (var country in countries)
+            var pack = CanonicalCountry(country);
+            if (!packs.Contains(pack))
             {
-                if (seen.Add(CanonicalCountry(country)))
-                {
-                    recognizers.AddRange(CreateForCountry(country, language));
-                }
+                packs.Add(pack);
             }
+        }
+
+        var recognizers = new List<EntityRecognizer>(CreateGeneric(language, packs));
+        foreach (var pack in packs)
+        {
+            recognizers.AddRange(CreateForCountry(pack, language));
         }
 
         return new RecognizerRegistry(recognizers);
     }
 
     /// <summary>Creates the generic (country-agnostic) recognizers for the given language.</summary>
-    public static IReadOnlyList<EntityRecognizer> CreateGeneric(string language = "en") =>
+    /// <param name="language">The analysis language assigned to every recognizer.</param>
+    /// <param name="countries">
+    /// The countries whose data is expected (by ISO 3166-1 alpha-2 code, case-insensitive). Phone
+    /// numbers written in the national format of these countries are recognized in addition to those
+    /// of <see cref="PhoneRecognizer.DefaultRegions"/>; numbers in international format (<c>+34 ...</c>)
+    /// are recognized for every country regardless.
+    /// </param>
+    /// <exception cref="ArgumentException">A country code is null or not one of <see cref="SupportedCountries"/>.</exception>
+    public static IReadOnlyList<EntityRecognizer> CreateGeneric(string language = "en", IReadOnlyList<string>? countries = null) =>
     [
         new CreditCardRecognizer(supportedLanguage: language),
         new EmailRecognizer(supportedLanguage: language),
@@ -65,20 +76,46 @@ public static class PiiRecognizers
         new IpRecognizer(supportedLanguage: language),
         new UrlRecognizer(supportedLanguage: language),
         new MacAddressRecognizer(supportedLanguage: language),
-        new PhoneRecognizer(supportedLanguage: language),
+        new PhoneRecognizer(
+            supportedLanguage: language,
+            supportedRegions: [.. PhoneRecognizer.DefaultRegions, .. (countries ?? []).Select(CanonicalCountry)]),
     ];
 
-    // maps aliases to a single canonical pack code so a pack is never selected twice
+    /// <summary>The country codes that have a recognizer pack (see <see cref="PiiCountries"/>).</summary>
+    public static IReadOnlyList<string> SupportedCountries { get; } =
+        [PiiCountries.Us, PiiCountries.Uk, PiiCountries.De, PiiCountries.In, PiiCountries.It, PiiCountries.Es, PiiCountries.Nl];
+
+    // maps aliases to a single canonical pack code so a pack is never selected twice. An unknown
+    // code is an error, not an empty pack: "germany" or "DEU" would otherwise switch a country's
+    // recognizers off without a word.
     private static string CanonicalCountry(string country)
     {
+        if (country is null)
+        {
+            throw new ArgumentException("A country code must not be null.", nameof(country));
+        }
+
         var code = country.ToLowerInvariant();
-        return code == "gb" ? "uk" : code;
+        if (code == "gb")
+        {
+            return PiiCountries.Uk;
+        }
+
+        if (!SupportedCountries.Contains(code, StringComparer.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Unknown country code '{country}'. Supported codes: {string.Join(", ", SupportedCountries)} (and gb for uk).",
+                nameof(country));
+        }
+
+        return code;
     }
 
     /// <summary>
     /// Creates the recognizer pack for a single country (by ISO 3166-1 alpha-2 code,
-    /// case-insensitive). Returns an empty list for an unknown code.
+    /// case-insensitive).
     /// </summary>
+    /// <exception cref="ArgumentException">The code is null or not one of <see cref="SupportedCountries"/>.</exception>
     public static IReadOnlyList<EntityRecognizer> CreateForCountry(string country, string language = "en") =>
         CanonicalCountry(country) switch
         {
@@ -144,6 +181,6 @@ public static class PiiRecognizers
                 new NlBsnRecognizer(supportedLanguage: language),
                 new NlPassportRecognizer(supportedLanguage: language),
             ],
-            _ => [],
+            var code => throw new InvalidOperationException($"No recognizer pack is wired up for supported country '{code}'."),
         };
 }

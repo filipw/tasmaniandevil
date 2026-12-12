@@ -1,6 +1,9 @@
 namespace TasmanianDevil.Anonymizer.Operators;
 
-/// <summary>Replaces a PII span with a fixed value, defaulting to <c>&lt;ENTITY_TYPE&gt;</c>.</summary>
+/// <summary>
+/// Replaces a PII span with a fixed value. Without <c>new_value</c> the replacement is
+/// <c>&lt;ENTITY_TYPE&gt;</c>; an explicit empty <c>new_value</c> removes the text (like <c>redact</c>).
+/// </summary>
 public sealed class ReplaceOperator : IOperator
 {
     /// <inheritdoc />
@@ -12,22 +15,28 @@ public sealed class ReplaceOperator : IOperator
     /// <inheritdoc />
     public string Operate(string text, IReadOnlyDictionary<string, object> parameters)
     {
-        var newValue = OperatorParams.Get<string>(parameters, OperatorParams.NewValue);
-        if (string.IsNullOrEmpty(newValue))
+        // only a missing key means "use the tag": an empty value was asked for explicitly
+        if (parameters.ContainsKey(OperatorParams.NewValue))
         {
-            var entityType = OperatorParams.Get<string>(parameters, OperatorParams.EntityType, "");
-            return $"<{entityType}>";
+            return GetNewValue(parameters);
         }
 
-        return newValue;
+        return $"<{OperatorParams.Get<string>(parameters, OperatorParams.EntityType, string.Empty)}>";
     }
 
     /// <inheritdoc />
     public void Validate(IReadOnlyDictionary<string, object> parameters)
     {
-        if (parameters.TryGetValue(OperatorParams.NewValue, out var value) && value is not string)
+        ArgumentNullException.ThrowIfNull(parameters);
+        OperatorParams.RejectUnknownKeys(parameters, Name, OperatorParams.NewValue);
+
+        if (parameters.ContainsKey(OperatorParams.NewValue))
         {
-            throw new ArgumentException($"Invalid parameter: '{OperatorParams.NewValue}' must be a string.");
+            GetNewValue(parameters);
         }
     }
+
+    private static string GetNewValue(IReadOnlyDictionary<string, object> parameters) =>
+        OperatorParams.Unwrap(parameters[OperatorParams.NewValue]) as string
+        ?? throw new ArgumentException($"Invalid parameter: '{OperatorParams.NewValue}' must be a string.");
 }

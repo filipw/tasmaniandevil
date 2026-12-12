@@ -3,21 +3,36 @@ using TasmanianDevil.Analyzer;
 namespace TasmanianDevil.Recognizers.Germany;
 
 /// <summary>
-/// Recognizes the German Steueridentifikationsnummer (11-digit personal tax id) using regex plus the
-/// ISO 7064 Mod 11,10 check digit and the digit-repetition structural rule.
+/// Recognizes the German Steueridentifikationsnummer (IdNr, the 11-digit personal tax id) using regex
+/// plus the ISO 7064 Mod 11,10 check digit and the digit-repetition structural rule. The number is
+/// written as one run of digits or grouped the way the tax office prints it, <c>86 095 742 719</c>.
 /// </summary>
+/// <remarks>
+/// The two checks together are passed by about one arbitrary 11-digit number in 270. That is enough
+/// to discard a candidate that fails them, but not enough to call a bare 11-digit number a tax id: in
+/// a file of order or account numbers it would still redact a steady trickle of them. A passing
+/// number therefore keeps its below-threshold pattern score and needs a context word
+/// (<c>Steuer-ID</c>, <c>IdNr.</c>, <c>Identifikationsnummer</c>, <c>TIN</c>, ...) to surface.
+/// </remarks>
 public sealed class DeTaxIdRecognizer : PatternRecognizer
 {
+    private const int NumberLength = 11;
+
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
-        new Pattern("Steueridentifikationsnummer (High)", @"\b[1-9]\d{10}\b", 0.5),
+        new Pattern(
+            "Steueridentifikationsnummer (11 digits, check digit, context required)",
+            @"\b[1-9][0-9](?: ?[0-9]{3}){3}\b",
+            0.3),
     ];
 
+    // "IdNr" is listed in both spellings because a capital inside a word starts a new word: the text
+    // "IdNr." is the two words "Id Nr", the text "IDNR" is one
     private static readonly IReadOnlyList<string> DefaultContext =
     [
-        "steueridentifikationsnummer", "steuer-id", "steuerid", "steuerliche identifikationsnummer",
-        "steuerliche identifikation", "persönliche identifikationsnummer", "steuer identifikation",
-        "idnr", "steuer-idnr", "steuernummer", "bzst",
+        "identifikationsnummer", "identifikationsnr", "identifikations-nr", "steuer-id", "steuerid",
+        "steuerliche identifikation", "IdNr", "idnr", "id-nr", "steuernummer", "bzst",
+        "tax id", "tax identification number", "tin",
     ];
 
     /// <summary>Initializes a new instance of the <see cref="DeTaxIdRecognizer"/> class.</summary>
@@ -26,21 +41,43 @@ public sealed class DeTaxIdRecognizer : PatternRecognizer
     {
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Rejects (<c>false</c>) anything that is not eleven ASCII digits, optionally separated by
+    /// spaces, that start with 1-9, satisfy the digit-repetition rule and carry the right check digit;
+    /// abstains (<c>null</c>) otherwise, so the match keeps its below-threshold pattern score. Never
+    /// returns <c>true</c>, and never throws.
+    /// </summary>
+    /// <param name="patternText">The matched text.</param>
     public override bool? ValidateResult(string patternText)
     {
-        // the leading digit is already constrained to 1-9 by the pattern
-        if (patternText.Length != 11 || !patternText.All(char.IsAsciiDigit))
+        if (string.IsNullOrEmpty(patternText))
         {
             return false;
         }
 
-        if (!HasValidDigitDistribution(patternText.AsSpan(0, 10)))
+        Span<char> digits = stackalloc char[NumberLength];
+        var count = 0;
+        foreach (var c in patternText)
+        {
+            if (c == ' ')
+            {
+                continue;
+            }
+
+            if (!char.IsAsciiDigit(c) || count == NumberLength)
+            {
+                return false;
+            }
+
+            digits[count++] = c;
+        }
+
+        if (count != NumberLength || digits[0] == '0' || !HasValidDigitDistribution(digits[..10]))
         {
             return false;
         }
 
-        return Iso7064Mod1110.ComputeCheckDigit(patternText.AsSpan(0, 10)) == patternText[10] - '0';
+        return Iso7064Mod1110.ComputeCheckDigit(digits[..10]) == digits[10] - '0' ? null : false;
     }
 
     /// <summary>

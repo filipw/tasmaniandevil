@@ -10,11 +10,15 @@ public sealed class ItPassportRecognizer : PatternRecognizer
 {
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
-        new Pattern("Passport (very weak)", @"(?i)\b[A-Z]{2}\d{7}\b", 0.01),
+        new Pattern("Passport (very weak)", @"\b[A-Z]{2}[0-9]{7}\b", 0.01),
     ];
 
+    // words that name the document. "italiano", "estero", "viaggio", "documento" and "dogana" used to
+    // be listed too, but they stand next to booking, ticket and customs references of the same shape
     private static readonly IReadOnlyList<string> DefaultContext =
-        ["passaporto", "elettronico", "italiano", "viaggio", "viaggiare", "estero", "documento", "dogana"];
+    [
+        "passaporto", "passaporti", "documento di viaggio", "passport", "travel document",
+    ];
 
     /// <summary>Initializes a new instance of the <see cref="ItPassportRecognizer"/> class.</summary>
     public ItPassportRecognizer(string supportedEntity = "IT_PASSPORT", string supportedLanguage = "en")

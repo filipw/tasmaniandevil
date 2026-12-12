@@ -20,6 +20,9 @@ public sealed class UkPostcodeRecognizer : PatternRecognizer
     [
         "postcode", "post code", "postal code", "zip", "address", "delivery", "mailing",
         "shipping", "correspondence",
+
+        // the line before the postcode in a written address
+        "street", "road", "avenue", "lane",
     ];
 
     /// <summary>Initializes a new instance of the <see cref="UkPostcodeRecognizer"/> class.</summary>

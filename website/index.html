@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TasmanianDevil - Context-aware PII detection for .NET</title>
-  <meta name="description" content="Offline, context-aware PII detection and de-identification for .NET. Validated recognizers, reversible encryption, structured JSON/CSV redaction, and optional multilingual ONNX NER. Architecture inspired by Microsoft Presidio.">
+  <meta name="description" content="Offline, context-aware PII detection and de-identification for .NET. Validated recognizers, reversible encryption, structured JSON/CSV redaction, and optional multilingual ONNX NER. A C# port and adaptation of Microsoft Presidio (MIT).">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
 <!-- ── Navigation ──────────────────────────────────── -->
 <nav>
   <div class="nav-inner">
-    <a href="/" class="logo">TasmanianDevil</a>
+    <a href="./" class="logo">TasmanianDevil</a>
     <ul class="nav-links">
       <li><a href="#features">Features</a></li>
       <li><a href="#coverage">Coverage</a></li>
@@ -40,6 +40,7 @@
 <!-- ── Install ────────────────────────────────────── -->
 <div class="install-strip">
   <code>dotnet add package TasmanianDevil</code>
+  <p class="install-note">Targets .NET 10 (<code>net10.0</code>) only.</p>
 </div>
 
 <!-- ── Quick start ────────────────────────────────── -->
@@ -65,31 +66,52 @@ Console.WriteLine(result.AnonymizedText);
     <div>
       <p class="code-label">2. Per-entity operators + opt-in country pack</p>
 <pre><code>using TasmanianDevil;
+using TasmanianDevil.Anonymizer.Operators;
 
 var options = new PiiOptions
 {
     Countries = [PiiCountries.De],
     Operators = new Dictionary&lt;string, OperatorConfig&gt;
     {
-        ["EMAIL_ADDRESS"] = new("mask", new() { [OperatorParams.CharsToMask] = 6 }),
+        // masking_char defaults to '*', from_end to false
+        ["EMAIL_ADDRESS"] = new("mask", new Dictionary&lt;string, object&gt; { [OperatorParams.CharsToMask] = 6 }),
         ["CREDIT_CARD"]   = new("redact"),
-        ["DEFAULT"]       = new("encrypt", new() { [OperatorParams.Key] = key }),
+        ["US_SSN"]        = new("hash"),
+        // everything else: &lt;ENTITY_TYPE&gt;
     },
 };
 
-var engine = new PiiEngine(options);
-var deid   = engine.Deidentify(text);   // deid.IsReversible == true</code></pre>
+using var engine = new PiiEngine(options);
+Console.WriteLine(engine.Anonymize("Mail jane@contoso.com, card 4111 1111 1111 1111.").Text);
+// Mail ******ontoso.com, card .</code></pre>
     </div>
     <div>
       <p class="code-label">3. Reversible round-trip - encrypt out, restore exactly</p>
-<pre><code>// hand the opaque text to a third party, then decrypt it back byte-for-byte
+<pre><code>using System.Security.Cryptography;
+using TasmanianDevil;
+using TasmanianDevil.Anonymizer.Operators;
+
+var text = "Mail jane@contoso.com, card 4111 1111 1111 1111.";
+// 16, 24 or 32 random bytes: generate once, keep it in your secret store
+var key = RandomNumberGenerator.GetBytes(32);
+
+// encrypt every span, hand the opaque text to a third party, then decrypt it back
+using var engine = new PiiEngine(new PiiOptions
+{
+    Operators = new Dictionary&lt;string, OperatorConfig&gt;
+    {
+        ["DEFAULT"] = new("encrypt", new Dictionary&lt;string, object&gt; { [OperatorParams.Key] = key }),
+    },
+});
+var deid = engine.Deidentify(text);   // deid.IsReversible == true
+
 var decrypt = new Dictionary&lt;string, OperatorConfig&gt;
 {
-    ["DEFAULT"] = new("decrypt", new() { [OperatorParams.Key] = key }),
+    ["DEFAULT"] = new("decrypt", new Dictionary&lt;string, object&gt; { [OperatorParams.Key] = key }),
 };
 
 var restored = engine.Reidentify(deid, decrypt);
-// restored.Text == original text</code></pre>
+// restored.Text == text</code></pre>
     </div>
   </div>
 </section>
@@ -100,10 +122,10 @@ var restored = engine.Reidentify(deid, decrypt);
     <p class="section-label">Why TasmanianDevil</p>
     <h2 class="section-title">Validated, not just regex.</h2>
     <p class="section-subtitle">
-      Architecture inspired by
-      <a href="https://github.com/microsoft/presidio" target="_blank">Microsoft Presidio</a>
-      (<a href="https://github.com/microsoft/presidio/blob/main/LICENSE" target="_blank">MIT</a>; not affiliated or endorsed),
-      rebuilt from scratch as idiomatic, dependency-light C#.
+      A C# port and adaptation of
+      <a href="https://github.com/microsoft/presidio" target="_blank" rel="noopener">Microsoft Presidio</a>
+      (<a href="https://github.com/microsoft/presidio/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a>; not affiliated or endorsed):
+      its recognizers, context-aware scoring and anonymizer, reworked as dependency-light C#.
     </p>
 
     <div class="feature-grid">
@@ -113,15 +135,15 @@ var restored = engine.Reidentify(deid, decrypt);
       </div>
       <div class="feature-card">
         <h3>Context-aware scoring</h3>
-        <p>A bare token scores low and drops; nearby words ("card", "IBAN", "postcode") lift it over threshold via a dependency-free Porter-stemmer lemma matcher. Detection adapts to surrounding text.</p>
+        <p>A value that proves itself (a Luhn-valid card, a mod-97-valid IBAN) is reported at full confidence on its own. An ambiguous shape (a bare nine-digit run, a postcode-like token) is dropped unless a nearby word ("ssn", "postcode", "passport") lifts it over the threshold, via a dependency-free Porter-stemmer lemma matcher.</p>
       </div>
       <div class="feature-card">
         <h3>Reversible de-identification</h3>
-        <p>Encrypt PII spans (AES), hand the opaque text to a third party, and decrypt the exact original back. Lossy operators (mask, hash, redact) report themselves non-reversible; a wrong key fails loudly.</p>
+        <p>Encrypt PII spans (AES-GCM), hand the opaque text to a third party, and decrypt the exact original back. Lossy operators (mask, hash, redact) report themselves non-reversible; a wrong key fails loudly.</p>
       </div>
       <div class="feature-card">
         <h3>Structured data</h3>
-        <p>Redact JSON by key path (allow / deny) preserving shape and non-string types, or infer PII columns in CSV/TSV and redact them consistently - reusing the same recognizers and operators.</p>
+        <p>Redact JSON by key path (allow / deny) covering string values, numbers and property names and copying everything else byte for byte, or redact CSV/TSV cell by cell - with the JSON key or column header used as detection context - reusing the same recognizers and operators.</p>
       </div>
       <div class="feature-card">
         <h3>Batch API</h3>
@@ -146,15 +168,16 @@ var restored = engine.Reidentify(deid, decrypt);
 
   <div class="pii-stats">
     <div class="pii-stat"><span class="pii-stat-num">~50</span><span class="pii-stat-label">entity types</span></div>
-    <div class="pii-stat"><span class="pii-stat-num">6</span><span class="pii-stat-label">country packs (US always on)</span></div>
+    <div class="pii-stat"><span class="pii-stat-num">7</span><span class="pii-stat-label">country packs (US always on, 6 opt-in)</span></div>
     <div class="pii-stat"><span class="pii-stat-num">7</span><span class="pii-stat-label">anonymization operators</span></div>
     <div class="pii-stat"><span class="pii-stat-num">0</span><span class="pii-stat-label">network calls</span></div>
   </div>
 
   <p class="pii-prose">
     8 generic recognizers (email, phone via libphonenumber, credit card / Luhn, IBAN / mod-97, crypto, IP, URL, MAC) and a
-    9-entity US pack are <strong>always on</strong>. Opt-in country packs add national IDs, tax numbers, and passports for the
-    UK, Germany, India, Italy, and Spain. An optional offline ONNX add-on layers in multilingual named-entity detection
+    9-entity US pack are <strong>always on</strong>. Six opt-in country packs add national IDs, tax numbers, passports and
+    postcodes for the UK (<code>uk</code>), Germany (<code>de</code>), India (<code>in</code>), Italy (<code>it</code>),
+    Spain (<code>es</code>) and the Netherlands (<code>nl</code>). An optional offline ONNX add-on layers in multilingual named-entity detection
     (<code>PERSON</code>, <code>LOCATION</code>, <code>ORGANIZATION</code>, <code>DATE_TIME</code>), all resolved in one pass.
   </p>
 
@@ -195,20 +218,53 @@ var restored = engine.Reidentify(deid, decrypt);
       Per-entity or via a <code>DEFAULT</code> fallback. Compose the analyzer and anonymizer directly,
       or drive everything through the <code>PiiEngine</code> facade.
     </p>
-<pre><code>using TasmanianDevil.Analyzer;
+    <div class="tier-stack">
+      <div>
+        <p class="code-label">Compose the analyzer and anonymizer directly</p>
+<pre><code>using TasmanianDevil;
+using TasmanianDevil.Analyzer;
 using TasmanianDevil.Anonymizer;
+using TasmanianDevil.Anonymizer.Operators;
+
+var text = "Mail jane@contoso.com from 192.168.1.10.";
 
 var analyzer   = new AnalyzerEngine(PiiRecognizers.CreateDefaultRegistry("en"));
 var anonymizer = new AnonymizerEngine();
 
-// replace (default) · redact · mask · hash (salted) · encrypt &harr; decrypt · keep · custom
+// replace (default) · redact · mask · hash (keyed HMAC) · encrypt ↔ decrypt · keep · custom
+var operators = new Dictionary&lt;string, OperatorConfig&gt;
+{
+    ["IP_ADDRESS"] = new("keep"),
+    ["DEFAULT"]    = new("replace", new Dictionary&lt;string, object&gt; { [OperatorParams.NewValue] = "[removed]" }),
+};
+
 var results    = analyzer.Analyze(text, "en");
 var anonymized = anonymizer.Anonymize(text, results, operators);
+Console.WriteLine(anonymized.Text);
+// Mail [removed] from 192.168.1.10.</code></pre>
+      </div>
+      <div>
+        <p class="code-label">Structured and batch data reuse the very same recognizers and operators</p>
+<pre><code>using TasmanianDevil;
+using TasmanianDevil.Structured;
 
-// structured + batch reuse the very same recognizers and operators
-engine.AnonymizeJson(json, new JsonRedactionScope { IncludePaths = ["user.email"] });
-engine.AnonymizeCsv(header, rows);                 // infers which columns are PII
-engine.AnonymizeBatch(keyedRecords);               // aligned results per key</code></pre>
+using var engine = new PiiEngine();
+
+var json = """{"user":{"email":"jane@contoso.com","note":"call +1 425 555 0100"}}""";
+Console.WriteLine(engine.AnonymizeJson(json, new JsonRedactionScope { IncludePaths = ["user.email"] }));
+// {"user":{"email":"&lt;EMAIL_ADDRESS&gt;","note":"call +1 425 555 0100"}}
+
+string[] header = ["name", "ssn", "note"];
+IReadOnlyList&lt;string&gt;[] rows = [["Acme Ltd", "856456789", "write to jane@contoso.com"]];
+var csv = engine.AnonymizeCsv(header, rows);       // every cell, header as context
+Console.WriteLine(string.Join(" | ", csv.Rows[0]));
+// Acme Ltd | &lt;US_SSN&gt; | write to &lt;EMAIL_ADDRESS&gt;
+
+var batch = engine.AnonymizeBatch(new Dictionary&lt;string, string&gt; { ["billing_email"] = "jane@contoso.com" });
+Console.WriteLine(batch["billing_email"].Text);    // results aligned per key
+// &lt;EMAIL_ADDRESS&gt;</code></pre>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -222,19 +278,30 @@ engine.AnonymizeBatch(keyedRecords);               // aligned results per key</c
     It registers as an ordinary recognizer, so its spans flow through the same overlap resolution and
     anonymization as the regex/checksum entities.
   </p>
-<pre><code>using TasmanianDevil.Onnx;
+<pre><code>using TasmanianDevil;
+using TasmanianDevil.Onnx;
 
 // the ONNX export is published on Hugging Face (filip-w/gliner-multi-pii-onnx)
-var ner = new GlinerNerRecognizer(new GlinerNerOptions
-{
-    ModelPath = modelPath, TokenizerPath = spmPath, ConfigPath = configPath,
-});
+var modelPath = Environment.GetEnvironmentVariable("KYOTO_GLINER_ONNX_MODEL_PATH")!;
+var tokenizerPath = Environment.GetEnvironmentVariable("KYOTO_GLINER_TOKENIZER_PATH")!;
+var configPath = Environment.GetEnvironmentVariable("KYOTO_GLINER_CONFIG_PATH")!;
 
-registry.AddRecognizer(ner);   // PERSON/LOCATION/... now join the same analyzer pass</code></pre>
+// PERSON/LOCATION/... join the same analyzer pass
+using var engine = new PiiEngine(extraRecognizers:
+[
+    new GlinerNerRecognizer(new GlinerNerOptions
+    {
+        ModelPath = modelPath, TokenizerPath = tokenizerPath, ConfigPath = configPath,
+    }),
+]);
+
+Console.WriteLine(engine.Anonymize("Jane Doe moved to Berlin; write to jane@contoso.com.").Text);
+// &lt;PERSON&gt; moved to &lt;LOCATION&gt;; write to &lt;EMAIL_ADDRESS&gt;.</code></pre>
 </section>
 
 <!-- ── Remote ─────────────────────────────────────── -->
 <section id="remote" class="alt">
+  <div class="section-inner">
   <p class="section-label">Optional out-of-process detection</p>
   <h2 class="section-title">Move detection out of process.</h2>
   <p class="section-subtitle">
@@ -247,33 +314,45 @@ registry.AddRecognizer(ner);   // PERSON/LOCATION/... now join the same analyzer
     and street addresses have no checksum or fixed structure for the offline engine to validate. Both
     are <strong>detectors, not redactors</strong> - entity spans flow through the same
     analyzer/anonymizer pipeline as every other recognizer, so redaction always stays local. The engine
-    is async-first: a remote recognizer overrides <code>AnalyzeAsync</code>, fails open by default, and
-    is registered exactly like any other recognizer.
+    is async-first: a remote recognizer overrides <code>AnalyzeAsync</code> and is registered exactly
+    like any other recognizer. Both <strong>fail closed by default</strong> - an unreachable or failing
+    detector throws (after retrying transient errors) instead of returning text it never analyzed, and
+    the synchronous APIs refuse to run without it.
   </p>
-<pre><code>using TasmanianDevil.Remote;
+<pre><code>using TasmanianDevil;
+using TasmanianDevil.Remote;
 
-var registry = PiiRecognizers.CreateRegistry("en");
-registry.AddRecognizer(new RemotePiiRecognizer(
-    new HttpPiiDetectionClient(remoteOptions), remoteOptions));
+var remoteOptions = new RemotePiiOptions
+{
+    Endpoint = "https://pii-detector.internal.example/detect",   // your detector
+    SupportedEntities = [PiiEntities.Person],
+};
 
-var engine = new PiiEngine(analyzer: new AnalyzerEngine(registry));
-var result = await engine.AnonymizeAsync("Hi, this is John Smith.");</code></pre>
+using var engine = new PiiEngine(extraRecognizers: [new RemotePiiRecognizer(remoteOptions)]);
+
+var result = await engine.AnonymizeAsync("Hi, this is John Smith.");
+Console.WriteLine(result.Text);
+// Hi, this is &lt;PERSON&gt;.</code></pre>
   <p class="section-subtitle">
     Privacy note: both send the raw, unredacted text off-box - see each package's README/XML docs, or
     <a href="https://github.com/filipw/AgentGuard/blob/main/docs/remote-pii.md">AgentGuard's remote-pii.md</a>
     for the full wire contract, a sidecar recipe, and Azure managed-identity setup.
   </p>
+  </div>
 </section>
 
 <!-- ── Footer ─────────────────────────────────────── -->
 <footer>
   <p>
     TasmanianDevil is open source under the <a href="https://github.com/filipw/tasmaniandevil/blob/main/LICENSE">MIT License</a>.
-    Architecture inspired by <a href="https://github.com/microsoft/presidio">Microsoft Presidio</a> (MIT);
+    Its recognizers, context-aware scoring and anonymizer are a C# port and adaptation of
+    <a href="https://github.com/microsoft/presidio">Microsoft Presidio</a> (Copyright (c) Microsoft Corporation, MIT; not affiliated or endorsed) -
+    see the <a href="https://github.com/filipw/tasmaniandevil/blob/main/THIRD_PARTY_NOTICES.txt">third-party notices</a>;
     phone parsing by <a href="https://github.com/twcclegg/libphonenumber-csharp">libphonenumber-csharp</a> (Apache 2.0).
     The optional NER model is <a href="https://huggingface.co/urchade/gliner_multi_pii-v1">GLiNER</a> (Apache 2.0) via
     <a href="https://github.com/filipw/kyoto">Kyoto</a>.
     TasmanianDevil is the PII engine behind <a href="https://github.com/filipw/AgentGuard">AgentGuard</a>'s <code>AgentGuard.Pii</code>.
+    Breaking changes and migration notes are in the <a href="https://github.com/filipw/tasmaniandevil/blob/main/CHANGELOG.md">changelog</a>.
   </p>
 </footer>
 
@@ -291,6 +370,7 @@ var result = await engine.AnonymizeAsync("Hi, this is John Smith.");</code></pre
     while (i < n) {
       var rest = code.slice(i), m;
       if (m = /^\/\/[^\n]*/.exec(rest)) { out += '<span class="tok-com">' + esc(m[0]) + "</span>"; i += m[0].length; continue; }
+      if (m = /^"""[\s\S]*?"""/.exec(rest)) { out += '<span class="tok-str">' + esc(m[0]) + "</span>"; i += m[0].length; continue; }
       if (m = /^[@$]*"(?:[^"\\]|\\.|"")*"/.exec(rest)) { out += '<span class="tok-str">' + esc(m[0]) + "</span>"; i += m[0].length; continue; }
       if (m = /^\d[\d_]*(?:\.\d+)?[fFdDmMlLuU]*\b/.exec(rest)) { out += '<span class="tok-num">' + esc(m[0]) + "</span>"; i += m[0].length; continue; }
       if (m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(rest)) {

@@ -1,9 +1,10 @@
 namespace TasmanianDevil.Anonymizer;
 
 /// <summary>
-/// The result of a reversible de-identification: the anonymized text plus the per-span
-/// <see cref="OperatorResult"/> items a caller can persist and later hand to
-/// <see cref="DeanonymizerEngine.Deanonymize"/> to restore the original.
+/// The result of a de-identification that may be reversed later: the anonymized text plus the
+/// per-span <see cref="OperatorResult"/> items. Both are needed to reverse it, and the type
+/// round-trips through System.Text.Json so it can be stored as it is and handed to
+/// <see cref="DeanonymizerEngine.Deanonymize"/> in another process.
 /// </summary>
 public sealed class PiiDeidentificationResult
 {
@@ -23,8 +24,10 @@ public sealed class PiiDeidentificationResult
     public IReadOnlyList<OperatorResult> Items { get; }
 
     /// <summary>
-    /// <c>true</c> when every span was anonymized with a reversible operator (so the original can be
-    /// restored in full); <c>false</c> if any span used a lossy operator (replace/redact/mask/hash/keep).
+    /// <c>true</c> when the original can be restored in full with the decryption key alone: every span
+    /// was either encrypted or kept unchanged. <c>false</c> if any span used an operator the engine
+    /// cannot undo (see <see cref="DeanonymizerEngine.IsReversible"/>); the encrypted spans of such a
+    /// result can still be restored, the others stay as they are.
     /// </summary>
     public bool IsReversible => Items.All(i => DeanonymizerEngine.IsReversible(i.Operator));
 

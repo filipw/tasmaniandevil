@@ -21,8 +21,8 @@ public sealed class NlPassportRecognizer : PatternRecognizer
 
     private static readonly IReadOnlyList<string> DefaultContext =
     [
-        "passport", "paspoort", "identiteitsbewijs", "identiteitskaart", "reisdocument",
-        "documentnummer", "paspoortnummer",
+        "passport", "paspoort", "paspoortnummer", "identiteitsbewijs", "identiteitskaart", "id-kaart",
+        "idkaart", "reisdocument", "documentnummer", "identity card", "travel document",
     ];
 
     /// <summary>Initializes a new instance of the <see cref="NlPassportRecognizer"/> class.</summary>

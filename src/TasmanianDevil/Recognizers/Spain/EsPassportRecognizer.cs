@@ -14,7 +14,7 @@ public sealed class EsPassportRecognizer : PatternRecognizer
     ];
 
     private static readonly IReadOnlyList<string> DefaultContext =
-        ["pasaporte", "passport", "número de pasaporte", "passport number"];
+        ["pasaporte", "passport"];
 
     /// <summary>Initializes a new instance of the <see cref="EsPassportRecognizer"/> class.</summary>
     public EsPassportRecognizer(string supportedEntity = "ES_PASSPORT", string supportedLanguage = "en")

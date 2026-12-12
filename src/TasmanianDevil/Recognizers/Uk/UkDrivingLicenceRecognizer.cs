@@ -19,8 +19,8 @@ public sealed partial class UkDrivingLicenceRecognizer : PatternRecognizer
 
     private static readonly IReadOnlyList<string> DefaultContext =
     [
-        "driving licence", "driving license", "driver's licence", "driver's license", "dvla",
-        "dl number", "licence number", "license number",
+        "driving licence", "driving license", "driver's licence", "driver's license",
+        "drivers licence", "drivers license", "dvla", "dl number", "licence number", "license number",
     ];
 
     /// <summary>Initializes a new instance of the <see cref="UkDrivingLicenceRecognizer"/> class.</summary>

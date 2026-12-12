@@ -51,14 +51,30 @@ public class TokenNormalizerTests
     }
 
     [Theory]
-    [InlineData(".", true)]
-    [InlineData(":", true)]
-    [InlineData("#", true)]
-    [InlineData("word", false)]
-    [InlineData("a1", false)]
-    public void ShouldIdentifyPunctuation(string token, bool expected)
+    [InlineData("St.-Nr. 75/123", new[] { "St", "Nr", "75", "123" })] // punctuation separates and is dropped
+    [InlineData("customer_ssn=1", new[] { "customer", "ssn", "1" })] // so does the underscore
+    [InlineData("customerSsn passportNumber", new[] { "customer", "Ssn", "passport", "Number" })] // and a camelCase hump
+    [InlineData("IPv4 SSNNumber", new[] { "IPv4", "SSNNumber" })] // only lower-to-upper splits
+    [InlineData("don't 'ssn' rock'n", new[] { "don't", "ssn", "rock'n" })] // an apostrophe stays only between letters
+    [InlineData("F\u00FChrerschein Fu\u0308hrerschein", new[] { "F\u00FChrerschein", "Fu\u0308hrerschein" })] // marks belong to the word
+    [InlineData("\uD835\uDDDD\uD835\uDDFC x", new[] { "\uD835\uDDDD\uD835\uDDFC", "x" })] // letters outside the BMP
+    [InlineData(" \t\n.,;", new string[0])]
+    public void ShouldSplitIntoWords(string text, string[] expected)
     {
-        Normalizer.IsPunctuation(token).Should().Be(expected);
+        Normalizer.Tokenize(text).Select(t => t.Token).Should().Equal(expected);
+    }
+
+    [Theory]
+    [InlineData("F\u00FChrerschein", "fuhrerschein")]
+    [InlineData("Fu\u0308hrerschein", "fuhrerschein")] // decomposed input folds the same
+    [InlineData("STRASSE", "strasse")]
+    [InlineData("Stra\u00DFe", "strasse")]
+    [InlineData("\uFF30\uFF21\uFF2E", "pan")] // fullwidth
+    [InlineData("Tel\u00E9fono", "telefono")]
+    [InlineData("driver\u2019s", "driver's")]
+    public void ShouldFoldCaseDiacriticsAndCompatibilityForms(string token, string expected)
+    {
+        Normalizer.Fold(token).Should().Be(expected);
     }
 
     [Fact]
@@ -66,7 +82,7 @@ public class TokenNormalizerTests
     {
         var tokens = Normalizer.Tokenize("my ssn is 234-56-7890");
 
-        tokens.Select(t => t.Token).Should().ContainInOrder("my", "ssn", "is", "234", "-", "56", "-", "7890");
+        tokens.Select(t => t.Token).Should().Equal("my", "ssn", "is", "234", "56", "7890");
 
         var first = tokens[0];
         first.Start.Should().Be(0);

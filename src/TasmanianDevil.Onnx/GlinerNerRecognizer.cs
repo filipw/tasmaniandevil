@@ -6,19 +6,39 @@ namespace TasmanianDevil.Onnx;
 /// <summary>
 /// Offline, multilingual named-entity recognizer that detects the span entity types regex cannot
 /// catch - <c>PERSON</c>, <c>LOCATION</c>, <c>ORGANIZATION</c>, <c>DATE_TIME</c> - and feeds them into
-/// the order-20 PII pipeline as ordinary <see cref="RecognizerResult"/>s, so overlap resolution and
-/// anonymization treat them uniformly with the regex/checksum entities.
+/// the analyzer as ordinary <see cref="RecognizerResult"/>s, so overlap resolution and anonymization
+/// treat them uniformly with the regex/checksum entities.
 /// <para>
 /// Wraps a zero-shot span NER model (mDeBERTa-v3 backbone, label-conditioned span scoring) via a
 /// pooled <see cref="GlinerModelSession"/>. The model carries its own confidence, so this recognizer
 /// declares no surface-form context words and no country code. The model must be downloaded
-/// separately - see <c>eng/download-gliner-model.sh</c>.
+/// separately: in the <see href="https://github.com/filipw/kyoto">Kyoto</see> repository run
+/// <c>./bootstrap-models.sh gliner</c>, which fetches the three files and writes the
+/// <c>KYOTO_GLINER_*</c> paths to <c>models/env.sh</c>.
+/// </para>
+/// <para>
+/// By default the recognizer is registered for every analysis language
+/// (<see cref="EntityRecognizer.AnyLanguage"/>). Long text is analyzed by the session in overlapping
+/// windows, so an entity is not lost where the text is split. Known limits of the model and its word
+/// splitter: text written without spaces between words (Chinese, Japanese, Thai) is not segmented and
+/// is detected poorly; an entity longer than twelve words is reported in pieces; and inference is slow
+/// (roughly two thousand characters per second on a laptop CPU), so very large inputs take minutes.
+/// </para>
+/// <para>
+/// Ownership: the recognizer acquires its own handle on the pooled session and releases it in
+/// <see cref="Dispose"/>; the model itself stays loaded for as long as any other recognizer uses it.
+/// <see cref="Dispose"/> may be called any number of times; using a disposed recognizer throws
+/// <see cref="ObjectDisposedException"/>.
 /// </para>
 /// </summary>
 public sealed class GlinerNerRecognizer : EntityRecognizer, IDisposable
 {
-    private readonly GlinerModelSession _session;
+    private readonly GlinerModelSession? _session;
+    private readonly bool _ownsSession;
+    private readonly Func<string, IReadOnlyList<string>, CancellationToken, IReadOnlyList<NerSpan>> _predict;
     private readonly GlinerNerOptions _options;
+    private readonly string _modelName;
+    private int _disposed;
 
     // reverse map: TasmanianDevil entity type -> every model prompt label mapped to it. A list, not
     // a single label: mapping several labels onto one entity type (e.g. person + individual ->
@@ -35,25 +55,29 @@ public sealed class GlinerNerRecognizer : EntityRecognizer, IDisposable
     /// </summary>
     /// <param name="options">Model paths, threshold, span width, and the label map.</param>
     /// <param name="supportedLanguage">Analysis language this recognizer is registered for. The model
-    /// is multilingual; this only governs registry selection. Defaults to <c>en</c>.</param>
-    /// <exception cref="ArgumentException">Thrown when a required path is missing or the threshold is out of range.</exception>
+    /// is multilingual, so the default is <see cref="EntityRecognizer.AnyLanguage"/>: the recognizer
+    /// runs whatever language the engine analyzes. Pass a language code to restrict it to one.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">Thrown when a required path is missing or an option is invalid.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when a numeric option is out of range.</exception>
     /// <exception cref="FileNotFoundException">Thrown when a configured file does not exist.</exception>
-    public GlinerNerRecognizer(GlinerNerOptions options, string supportedLanguage = "en")
-        : base(BuildSupportedEntities(options), name: "GlinerNerRecognizer", supportedLanguage: supportedLanguage, context: null, countryCode: null)
+    public GlinerNerRecognizer(GlinerNerOptions options, string supportedLanguage = AnyLanguage)
+        : base(BuildSupportedEntities(options, supportedLanguage), name: "GlinerNerRecognizer", supportedLanguage: supportedLanguage, context: null, countryCode: null)
     {
-        ArgumentNullException.ThrowIfNull(options);
-
         var modelPath = OnnxFileValidation.RequireFile(options.ModelPath, nameof(options.ModelPath), "NER ONNX model");
         var tokenizerPath = OnnxFileValidation.RequireFile(options.TokenizerPath, nameof(options.TokenizerPath), "mDeBERTa SentencePiece tokenizer");
         var configPath = OnnxFileValidation.RequireFile(options.ConfigPath, nameof(options.ConfigPath), "NER config.json");
 
-        if (options.NerThreshold is < 0f or > 1f)
-            throw new ArgumentOutOfRangeException(nameof(options), "NerThreshold must be between 0.0 and 1.0.");
+        ValidateOptions(options);
 
         _options = options;
+        _modelName = ModelNameOf(options);
         BuildLabelMaps(options, out _labelToEntity, out _entityToLabel);
 
+        // acquired last, so nothing above can throw and strand a handle; this handle is ours to release
         _session = GlinerModelSession.Acquire(modelPath, tokenizerPath, configPath, options.MaxTokenLength, options.MaxSpanWidth, options.MaxChunkChars);
+        _ownsSession = true;
+        _predict = PredictWithSession;
     }
 
     /// <summary>
@@ -65,19 +89,90 @@ public sealed class GlinerNerRecognizer : EntityRecognizer, IDisposable
     /// <see cref="Analyze"/> (empty/whitespace text, no requested entity supported), which never touch
     /// the session.
     /// </para>
+    /// <para>
+    /// The <paramref name="session"/> stays the caller's: the recognizer did not acquire it and does
+    /// not dispose it.
+    /// </para>
     /// </summary>
-    internal GlinerNerRecognizer(GlinerModelSession session, GlinerNerOptions options, string supportedLanguage = "en")
-        : base(BuildSupportedEntities(options), name: "GlinerNerRecognizer", supportedLanguage: supportedLanguage, context: null, countryCode: null)
+    internal GlinerNerRecognizer(GlinerModelSession session, GlinerNerOptions options, string supportedLanguage = AnyLanguage)
+        : base(BuildSupportedEntities(options, supportedLanguage), name: "GlinerNerRecognizer", supportedLanguage: supportedLanguage, context: null, countryCode: null)
     {
+        ValidateOptions(options);
         _session = session;
+        _predict = PredictWithSession;
         _options = options;
+        _modelName = ModelNameOf(options);
         BuildLabelMaps(options, out _labelToEntity, out _entityToLabel);
     }
 
-    private static List<string> BuildSupportedEntities(GlinerNerOptions options)
+    /// <summary>
+    /// Internal constructor for testing - inference is replaced by <paramref name="predict"/>, which
+    /// receives the text, the prompt labels and the caller's cancellation token.
+    /// </summary>
+    internal GlinerNerRecognizer(
+        Func<string, IReadOnlyList<string>, CancellationToken, IReadOnlyList<NerSpan>> predict,
+        GlinerNerOptions options,
+        string supportedLanguage = AnyLanguage)
+        : base(BuildSupportedEntities(options, supportedLanguage), name: "GlinerNerRecognizer", supportedLanguage: supportedLanguage, context: null, countryCode: null)
+    {
+        ValidateOptions(options);
+        _predict = predict;
+        _options = options;
+        _modelName = ModelNameOf(options);
+        BuildLabelMaps(options, out _labelToEntity, out _entityToLabel);
+    }
+
+    // the model is whatever file the caller configured, so results are labelled with that file's
+    // name rather than with the name of one particular export
+    private static string ModelNameOf(GlinerNerOptions options) =>
+        Path.GetFileNameWithoutExtension(options.ModelPath) is { Length: > 0 } name ? name : "gliner";
+
+    private static List<string> BuildSupportedEntities(GlinerNerOptions options, string supportedLanguage)
     {
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(supportedLanguage);
+        if (options.EntityLabelMap is not { Count: > 0 })
+        {
+            throw new ArgumentException("EntityLabelMap must map at least one model label to an entity type.", nameof(options));
+        }
+
         return options.EntityLabelMap.Values.Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    private IReadOnlyList<NerSpan> PredictWithSession(string text, IReadOnlyList<string> labels, CancellationToken ct) =>
+        _session!.Predict(text, labels, _options.NerThreshold, _options.FlatNer, ct);
+
+    // every one of these used to be accepted and then either suppressed all detections without a
+    // word (a NaN threshold), shredded the text into one-word chunks, or failed on the first Analyze
+    private static void ValidateOptions(GlinerNerOptions options)
+    {
+        if (float.IsNaN(options.NerThreshold) || options.NerThreshold is < 0f or > 1f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "NerThreshold must be between 0.0 and 1.0.");
+        }
+
+        if (options.MaxTokenLength < GlinerNerOptions.MinTokenLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), $"MaxTokenLength must be at least {GlinerNerOptions.MinTokenLength}.");
+        }
+
+        if (options.MaxChunkChars < GlinerNerOptions.MinChunkChars)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), $"MaxChunkChars must be at least {GlinerNerOptions.MinChunkChars}.");
+        }
+
+        if (options.MaxSpanWidth < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxSpanWidth must be at least 1.");
+        }
+
+        foreach (var (label, entity) in options.EntityLabelMap)
+        {
+            if (string.IsNullOrWhiteSpace(label) || string.IsNullOrWhiteSpace(entity))
+            {
+                throw new ArgumentException("EntityLabelMap must not contain an empty label or entity type.", nameof(options));
+            }
+        }
     }
 
     // build the forward (label -> entity) and reverse (entity -> label) maps from the options.
@@ -102,8 +197,27 @@ public sealed class GlinerNerRecognizer : EntityRecognizer, IDisposable
     }
 
     /// <inheritdoc />
-    public override IReadOnlyList<RecognizerResult> Analyze(string text, IReadOnlyList<string> entities)
+    /// <exception cref="ObjectDisposedException">The recognizer has been disposed.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The model session returned a span that is not a range of <paramref name="text"/>, that cuts a
+    /// surrogate pair in half, or that has no score.
+    /// </exception>
+    public override IReadOnlyList<RecognizerResult> Analyze(string text, IReadOnlyList<string> entities) =>
+        AnalyzeCore(text, entities, CancellationToken.None);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Inference itself is synchronous and runs on the calling thread;
+    /// <paramref name="ct"/> is observed between the forward passes of a long text.
+    /// </remarks>
+    public override ValueTask<IReadOnlyList<RecognizerResult>> AnalyzeAsync(
+        string text, IReadOnlyList<string> entities, CancellationToken ct = default) =>
+        new(AnalyzeCore(text, entities, ct));
+
+    private List<RecognizerResult> AnalyzeCore(string text, IReadOnlyList<string> entities, CancellationToken ct)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
         if (string.IsNullOrWhiteSpace(text))
             return [];
 
@@ -119,20 +233,25 @@ public sealed class GlinerNerRecognizer : EntityRecognizer, IDisposable
         if (activeLabels.Count == 0)
             return [];
 
-        var spans = _session.Predict(text, activeLabels, _options.NerThreshold);
-        if (spans.Count == 0)
-            return [];
+        ct.ThrowIfCancellationRequested();
 
-        var results = new List<RecognizerResult>(spans.Count);
-        foreach (var span in spans)
+        var results = new List<RecognizerResult>();
+        foreach (var span in _predict(text, activeLabels, ct))
         {
             if (!_labelToEntity.TryGetValue(span.Label, out var entityType))
                 continue;
 
-            // same hardening the remote detectors apply: a span outside the analyzed text would throw
-            // later when the anonymizer slices text[Start..End], and scores must stay in range
-            if (span.CharStart < 0 || span.CharEnd > text.Length || span.CharStart >= span.CharEnd)
-                continue;
+            // same rule the remote detectors apply: a span that is not a range of the analyzed
+            // text, that cuts a surrogate pair in half or that has no score cannot be a detection in
+            // this text. It means the offsets are wrong, and dropping it would hide what the model
+            // found, so the analysis fails instead
+            if (span.CharStart < 0 || span.CharEnd > text.Length || span.CharStart >= span.CharEnd
+                || SplitsSurrogatePair(text, span.CharStart) || SplitsSurrogatePair(text, span.CharEnd)
+                || float.IsNaN(span.Score))
+            {
+                throw new InvalidOperationException(
+                    "The NER model session returned a span that does not fit the analyzed text, cuts a surrogate pair in half or has no score; refusing to treat the text as analyzed.");
+            }
 
             results.Add(new RecognizerResult(
                 entityType,
@@ -143,7 +262,7 @@ public sealed class GlinerNerRecognizer : EntityRecognizer, IDisposable
                 {
                     [RecognizerResult.RecognizerNameKey] = Name,
                     [RecognizerResult.RecognizerIdentifierKey] = Id,
-                    ["model"] = "gliner-multi-pii-mdeberta-v3",
+                    ["model"] = _modelName,
                     ["modelLabel"] = span.Label,
                 }));
         }
@@ -151,6 +270,20 @@ public sealed class GlinerNerRecognizer : EntityRecognizer, IDisposable
         return results;
     }
 
-    /// <summary>Releases this recognizer's reference to the pooled ONNX inference session.</summary>
-    public void Dispose() => _session.Dispose();
+    // whether index lies between the two halves of a surrogate pair
+    private static bool SplitsSurrogatePair(string text, int index) =>
+        index > 0 && index < text.Length && char.IsLowSurrogate(text[index]) && char.IsHighSurrogate(text[index - 1]);
+
+    /// <summary>
+    /// Releases this recognizer's handle on the pooled ONNX inference session. Safe to call more than
+    /// once (for example through both a <c>using</c> and a <see cref="PiiEngine"/> that disposes it):
+    /// the model stays loaded for as long as another recognizer still uses it.
+    /// </summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0 && _ownsSession)
+        {
+            _session?.Dispose();
+        }
+    }
 }

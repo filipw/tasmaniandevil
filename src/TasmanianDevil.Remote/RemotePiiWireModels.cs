@@ -28,25 +28,34 @@ internal sealed class RemotePiiDetectionRequest
 /// </summary>
 internal sealed class RemotePiiDetectionResponse
 {
+    /// <summary>
+    /// Required by the contract. Deliberately has no default: <c>null</c> here means the property was
+    /// absent (or null) in the response, which must not be read as "no entities found".
+    /// </summary>
     [JsonPropertyName("entities")]
-    public List<RemotePiiEntityDto> Entities { get; init; } = [];
+    public List<RemotePiiEntityDto?>? Entities { get; init; }
 
     [JsonPropertyName("redactedText")]
     public string? RedactedText { get; init; }
 }
 
-/// <summary>Wire representation of a single entity span, before <see cref="RemotePiiOptions.CategoryMap"/> is applied.</summary>
+/// <summary>
+/// Wire representation of a single entity span, before <see cref="RemotePiiOptions.CategoryMap"/> is
+/// applied. Every member is <c>required</c>, so an entity that lacks one fails deserialization: read
+/// as a default, a missing <c>score</c> would be 0 and the engine would silently discard the entity,
+/// and a missing <c>start</c> would be 0 and point the span at the wrong text.
+/// </summary>
 internal sealed class RemotePiiEntityDto
 {
     [JsonPropertyName("type")]
     public required string Type { get; init; }
 
     [JsonPropertyName("start")]
-    public int Start { get; init; }
+    public required int Start { get; init; }
 
     [JsonPropertyName("end")]
-    public int End { get; init; }
+    public required int End { get; init; }
 
     [JsonPropertyName("score")]
-    public double Score { get; init; }
+    public required double Score { get; init; }
 }

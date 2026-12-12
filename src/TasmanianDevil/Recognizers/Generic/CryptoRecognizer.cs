@@ -5,18 +5,31 @@ using TasmanianDevil.Analyzer;
 namespace TasmanianDevil.Recognizers.Generic;
 
 /// <summary>
-/// Recognizes Bitcoin addresses (P2PKH/P2SH via base58 double-SHA256 checksum and Bech32/Bech32m via
-/// segwit checksum) using regex plus validation.
+/// Recognizes Bitcoin addresses, mainnet and testnet: legacy Base58Check addresses (P2PKH and P2SH,
+/// checked by version byte, length and double-SHA256 checksum) and segregated-witness addresses
+/// (Bech32 per BIP-173 for witness version 0, Bech32m per BIP-350 for versions 1-16).
 /// </summary>
 public sealed class CryptoRecognizer : PatternRecognizer
 {
     private const string Base58Digits = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
     private const string Bech32Charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    private const uint Bech32Const = 1;
     private const uint Bech32MConst = 0x2BC830A3;
+
+    private static readonly uint[] Bech32Generator = [0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3];
+
+    // a version byte, a 20-byte hash and a 4-byte checksum
+    private const int Base58DecodedLength = 25;
 
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
-        new Pattern("Crypto (Medium)", @"(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,59}", 0.5),
+        // an address is a whole token: it is not looked for inside a longer run of letters and
+        // digits. The character classes are only a first filter (the engine matches case-insensitively);
+        // ValidateResult decides.
+        new Pattern(
+            "Crypto (Medium)",
+            "(?<![a-zA-Z0-9])(?:(?:bc|tb)1[ac-hj-np-z02-9]{11,71}|[123mn][a-km-zA-HJ-NP-Z1-9]{25,34})(?![a-zA-Z0-9])",
+            0.5),
     ];
 
     private static readonly IReadOnlyList<string> DefaultContext = ["wallet", "btc", "bitcoin", "crypto"];
@@ -30,142 +43,162 @@ public sealed class CryptoRecognizer : PatternRecognizer
     /// <inheritdoc />
     public override bool? ValidateResult(string patternText)
     {
-        if (patternText.StartsWith('1') || patternText.StartsWith('3'))
-        {
-            return ValidateBase58Address(patternText);
-        }
+        ArgumentNullException.ThrowIfNull(patternText);
 
-        if (patternText.StartsWith("bc1", StringComparison.Ordinal))
-        {
-            return ValidateBech32Address(patternText);
-        }
-
-        return false;
+        // no Base58 address starts with these: its first character is 1, 2, 3, m or n
+        var isSegwit = patternText.StartsWith("bc1", StringComparison.OrdinalIgnoreCase) ||
+            patternText.StartsWith("tb1", StringComparison.OrdinalIgnoreCase);
+        return isSegwit ? IsSegwitAddress(patternText) : IsBase58Address(patternText);
     }
 
-    private static bool ValidateBase58Address(string address)
+    private static bool IsBase58Address(string address)
     {
-        try
+        if (!TryDecodeBase58(address, out var decoded) || decoded.Length != Base58DecodedLength)
         {
-            var decoded = DecodeBase58(address);
-            if (decoded.Length < 4)
+            return false;
+        }
+
+        // P2PKH and P2SH, on mainnet (addresses starting 1 and 3) and testnet (m or n, and 2)
+        if (decoded[0] is not (0x00 or 0x05 or 0x6F or 0xC4))
+        {
+            return false;
+        }
+
+        var payload = decoded.AsSpan(0, Base58DecodedLength - 4);
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(payload, hash);
+        SHA256.HashData(hash, hash);
+        return decoded.AsSpan(Base58DecodedLength - 4).SequenceEqual(hash[..4]);
+    }
+
+    private static bool TryDecodeBase58(string address, out byte[] decoded)
+    {
+        decoded = [];
+
+        // leading '1's map to leading zero bytes
+        var leadingZeros = 0;
+        while (leadingZeros < address.Length && address[leadingZeros] == '1')
+        {
+            leadingZeros++;
+        }
+
+        BigInteger number = 0;
+        for (var i = leadingZeros; i < address.Length; i++)
+        {
+            var digit = Base58Digits.IndexOf(address[i], StringComparison.Ordinal);
+            if (digit < 0)
             {
                 return false;
             }
 
-            var span = decoded.AsSpan();
-            var payload = span[..^4];
-            var checksum = span[^4..];
-            var hash = SHA256.HashData(SHA256.HashData(payload));
-            return checksum.SequenceEqual(hash.AsSpan(0, 4));
+            number = (number * 58) + digit;
         }
-        catch (FormatException)
+
+        var tail = number.IsZero ? [] : number.ToByteArray(isUnsigned: true, isBigEndian: true);
+        decoded = new byte[leadingZeros + tail.Length];
+        tail.CopyTo(decoded, leadingZeros);
+        return true;
+    }
+
+    // BIP-173 and BIP-350
+    private static bool IsSegwitAddress(string address)
+    {
+        // all lower case or all upper case, never mixed
+        var hasLower = address.AsSpan().ContainsAnyInRange('a', 'z');
+        var hasUpper = address.AsSpan().ContainsAnyInRange('A', 'Z');
+        if ((hasLower && hasUpper) || address.Length > 90)
         {
             return false;
         }
-    }
 
-    private static byte[] DecodeBase58(string address)
-    {
-        var origLen = address.Length;
-        var trimmed = address.TrimStart('1');
+        // "bc" (mainnet) or "tb" (testnet), then the separator
+        var lowered = address.ToLowerInvariant();
 
-        BigInteger n = 0;
-        foreach (var c in trimmed)
+        // the witness version, the program in 5-bit groups and six checksum characters
+        var data = new int[lowered.Length - 3];
+        for (var i = 0; i < data.Length; i++)
         {
-            var index = Base58Digits.IndexOf(c, StringComparison.Ordinal);
-            if (index < 0)
+            data[i] = Bech32Charset.IndexOf(lowered[i + 3], StringComparison.Ordinal);
+            if (data[i] < 0)
             {
-                throw new FormatException($"Invalid base58 character '{c}'.");
-            }
-
-            n = n * 58 + index;
-        }
-
-        // leading '1's map to leading zero bytes
-        var leadingZeros = origLen - trimmed.Length;
-        var payload = n.IsZero ? [] : n.ToByteArray(isUnsigned: true, isBigEndian: true);
-        var result = new byte[leadingZeros + payload.Length];
-        Array.Copy(payload, 0, result, leadingZeros, payload.Length);
-        return result;
-    }
-
-    private static bool ValidateBech32Address(string address)
-    {
-        var (hrp, data) = Bech32Decode(address);
-        return hrp is not null && data is not null;
-    }
-
-    private static (string? Hrp, int[]? Data) Bech32Decode(string bech)
-    {
-        if (bech.Any(c => c < 33 || c > 126))
-        {
-            return (null, null);
-        }
-
-        // reject mixed-case strings (Bech32 must be all-lower or all-upper)
-        if (bech.Any(char.IsLower) && bech.Any(char.IsUpper))
-        {
-            return (null, null);
-        }
-
-        bech = bech.ToLowerInvariant();
-        var pos = bech.LastIndexOf('1');
-        if (pos < 1 || pos + 7 > bech.Length || bech.Length > 90)
-        {
-            return (null, null);
-        }
-
-        var dataPart = bech[(pos + 1)..];
-        if (dataPart.Any(c => !Bech32Charset.Contains(c, StringComparison.Ordinal)))
-        {
-            return (null, null);
-        }
-
-        var hrp = bech[..pos];
-        var data = dataPart.Select(c => Bech32Charset.IndexOf(c, StringComparison.Ordinal)).ToArray();
-        var spec = Bech32VerifyChecksum(hrp, data);
-        if (spec is null)
-        {
-            return (null, null);
-        }
-
-        return (hrp, data[..^6]);
-    }
-
-    private static int? Bech32VerifyChecksum(string hrp, int[] data)
-    {
-        var values = Bech32HrpExpand(hrp).Concat(data).ToArray();
-        var poly = Bech32Polymod(values);
-        return poly switch
-        {
-            1 => 1,
-            Bech32MConst => 2,
-            _ => null,
-        };
-    }
-
-    private static uint Bech32Polymod(IReadOnlyList<int> values)
-    {
-        uint[] generator = [0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3];
-        uint chk = 1;
-        foreach (var value in values)
-        {
-            var top = chk >> 25;
-            chk = ((chk & 0x1FFFFFF) << 5) ^ (uint)value;
-            for (var i = 0; i < 5; i++)
-            {
-                chk ^= ((top >> i) & 1) != 0 ? generator[i] : 0;
+                return false;
             }
         }
 
-        return chk;
+        if (data.Length < 7)
+        {
+            return false;
+        }
+
+        // version 0 is encoded with the Bech32 checksum, every later version with Bech32m
+        var version = data[0];
+        var expected = version == 0 ? Bech32Const : Bech32MConst;
+        if (version > 16 || Bech32Polymod(lowered.AsSpan(0, 2), data) != expected)
+        {
+            return false;
+        }
+
+        var programLength = ProgramLength(data.AsSpan(1, data.Length - 7));
+        return version == 0 ? programLength is 20 or 32 : programLength is >= 2 and <= 40;
     }
 
-    private static int[] Bech32HrpExpand(string hrp)
+    // the number of bytes the 5-bit groups regroup into, or -1 when they do not: the bits left over
+    // must be fewer than five and all zero
+    private static int ProgramLength(ReadOnlySpan<int> groups)
     {
-        var high = hrp.Select(c => c >> 5);
-        var low = hrp.Select(c => c & 31);
-        return high.Append(0).Concat(low).ToArray();
+        var accumulator = 0;
+        var bits = 0;
+        var bytes = 0;
+        foreach (var group in groups)
+        {
+            accumulator = ((accumulator << 5) | group) & 0xFFF;
+            bits += 5;
+            if (bits >= 8)
+            {
+                bits -= 8;
+                bytes++;
+            }
+        }
+
+        var padding = accumulator & ((1 << bits) - 1);
+        return bits >= 5 || padding != 0 ? -1 : bytes;
+    }
+
+    private static uint Bech32Polymod(ReadOnlySpan<char> prefix, ReadOnlySpan<int> data)
+    {
+        // the prefix is expanded into its high bits, a zero, then its low bits
+        uint checksum = 1;
+        foreach (var c in prefix)
+        {
+            checksum = Bech32Step(checksum, c >> 5);
+        }
+
+        checksum = Bech32Step(checksum, 0);
+        foreach (var c in prefix)
+        {
+            checksum = Bech32Step(checksum, c & 31);
+        }
+
+        foreach (var value in data)
+        {
+            checksum = Bech32Step(checksum, value);
+        }
+
+        return checksum;
+    }
+
+    private static uint Bech32Step(uint checksum, int value)
+    {
+        var top = checksum >> 25;
+        checksum = ((checksum & 0x1FFFFFF) << 5) ^ (uint)value;
+        for (var i = 0; i < Bech32Generator.Length; i++)
+        {
+            if (((top >> i) & 1) != 0)
+            {
+                checksum ^= Bech32Generator[i];
+            }
+        }
+
+        return checksum;
     }
 }

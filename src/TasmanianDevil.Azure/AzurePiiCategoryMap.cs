@@ -19,7 +19,9 @@ public static class AzurePiiCategoryMap
         ["CreditCardNumber"] = PiiEntities.CreditCard,
         ["USSocialSecurityNumber"] = PiiEntities.UsSsn,
         ["IPAddress"] = PiiEntities.IpAddress,
-        ["IBAN"] = PiiEntities.IbanCode,
+        // the wire name of the IBAN category (PiiCategory in the Analyze Text REST reference); Azure
+        // never returns a category called "IBAN"
+        ["InternationalBankingAccountNumber"] = PiiEntities.IbanCode,
         ["URL"] = PiiEntities.Url,
     };
 }

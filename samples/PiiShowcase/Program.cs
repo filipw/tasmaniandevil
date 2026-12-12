@@ -2,7 +2,7 @@
 // A narrated, end-to-end tour of the offline PII detection + de-identification engine:
 //   1. detection breadth (generic + always-on US + opt-in country pack), scores, context boosting
 //   2. anonymization operators (replace/redact/mask/hash/encrypt<->deanonymize/keep/custom)
-//   3. structured JSON (path allow/deny) and CSV (column inference) redaction
+//   3. structured JSON (path allow/deny) and CSV (cell by cell, header as context) redaction
 //   4. batch over keyed records
 //   5. allow-list + per-entity operator config
 //   6. multilingual ONNX NER (PERSON/LOCATION/ORGANIZATION/DATE_TIME), gated on KYOTO_GLINER_*
@@ -11,6 +11,7 @@
 // recognizer: a real multilingual span NER model, merged into the very same analyzer/anonymizer
 // pipeline as the regex entities - the span coverage regex simply cannot reach.
 
+using System.Security.Cryptography;
 using System.Text;
 using TasmanianDevil;
 using TasmanianDevil.Analyzer;
@@ -38,7 +39,7 @@ void BeforeAfter(string before, string after)
 }
 
 Console.WriteLine("TasmanianDevil - PII engine showcase");
-Console.WriteLine("Offline PII detection + de-identification, architecture inspired by Microsoft Presidio (MIT).");
+Console.WriteLine("Offline PII detection + de-identification, a C# port and adaptation of Microsoft Presidio (MIT).");
 
 // shared engines. enabling the German country pack alongside the always-on generic + US recognizers.
 var registry = PiiRecognizers.CreateRegistry("en", [PiiCountries.De]);
@@ -52,7 +53,7 @@ var deanonymizer = new DeanonymizerEngine();
 Header("1. Detection breadth (generic + US + German pack)");
 
 const string breadthText =
-    "Email jane.doe@acme.com, SSN 078-05-1120, card 4012888888881881, " +
+    "Email jane.doe@acme.com, SSN 856-45-6789, card 4012888888881881, " +
     "IBAN DE89370400440532013000, VAT DE123456788, phone +1 415 555 0132.";
 
 Console.WriteLine($"  text: {breadthText}\n");
@@ -72,7 +73,10 @@ Header("2. Operators (replace / redact / mask / hash / encrypt / keep / custom)"
 
 const string opsText = "Reach John at john@acme.com or +1 415 555 0132; card 4012888888881881.";
 
-const string encryptKey = "0123456789abcdef"; // 128-bit AES key
+// keys are random bytes kept in a secret store, never text someone typed; generated here only
+// because this is a demo
+var encryptKey = RandomNumberGenerator.GetBytes(32); // 256-bit AES key
+var hashKey = RandomNumberGenerator.GetBytes(32);    // HMAC key
 
 var operators = new Dictionary<string, OperatorConfig>
 {
@@ -82,7 +86,7 @@ var operators = new Dictionary<string, OperatorConfig>
         [OperatorParams.CharsToMask] = 6,
         [OperatorParams.FromEnd] = false,
     }),
-    ["PHONE_NUMBER"] = new("hash", new Dictionary<string, object> { [OperatorParams.Salt] = "0123456789abcdef" }),
+    ["PHONE_NUMBER"] = new("hash", new Dictionary<string, object> { [OperatorParams.Key] = hashKey }),
     ["CREDIT_CARD"] = new("redact"),
 };
 
@@ -91,7 +95,7 @@ var anonymized = anonymizer.Anonymize(opsText, opsResults, operators);
 BeforeAfter(opsText, anonymized.Text);
 
 Console.WriteLine("\n  reversible round-trip (encrypt -> deanonymize):");
-const string secretText = "Patient Mary booked at mary@clinic.org on file 078-05-1120.";
+const string secretText = "Patient Mary booked at mary@clinic.org on file 856-45-6789.";
 var encryptOps = new Dictionary<string, OperatorConfig>
 {
     ["DEFAULT"] = new("encrypt", new Dictionary<string, object> { [OperatorParams.Key] = encryptKey }),
@@ -125,9 +129,9 @@ var customResult = anonymizer.Anonymize(opsText, analyzer.Analyze(opsText, langu
 BeforeAfter(opsText, customResult.Text);
 
 // ---------------------------------------------------------------------------
-// 3. structured data: JSON (path scope) + CSV (column inference)
+// 3. structured data: JSON (path scope) + CSV (every cell, header as context)
 // ---------------------------------------------------------------------------
-Header("3. Structured data (JSON path scope + CSV column inference)");
+Header("3. Structured data (JSON path scope + CSV cell by cell)");
 
 var structured = new StructuredEngine(analyzer);
 
@@ -140,19 +144,19 @@ const string json = """
     }
     """;
 
-Console.WriteLine("  JSON - redact only $.user.email (allowlist):");
+Console.WriteLine("  JSON - redact only the path user.email (allowlist):");
 var jsonScoped = structured.AnonymizeJson(
     json,
     new JsonRedactionScope { IncludePaths = ["user.email"] },
     writeIndented: true);
 Console.WriteLine(Indent(jsonScoped));
 
-Console.WriteLine("\n  CSV - column inference redacts PII columns, leaves benign ones:");
+Console.WriteLine("\n  CSV - every cell is analyzed with its header as context; benign cells are untouched:");
 var header = new[] { "name", "email", "card", "city" };
 string[][] rawRows =
 [
     ["Acme Ltd", "ada@acme.com", "4012888888881881", "Berlin"],
-    ["Globex", "ed@globex.com", "4012888888881881", "Oslo"],
+    ["Globex", "ask for ed@globex.com", "", "Oslo"],
     ["Initech", "pp@initech.com", "4012888888881881", "Madrid"],
 ];
 var rows = rawRows.Select(r => (IReadOnlyList<string>)r).ToList();
@@ -160,7 +164,7 @@ var csv = structured.AnonymizeCsv(header, rows);
 Console.WriteLine($"  {string.Join(" | ", header)}");
 foreach (var row in csv.Rows)
     Console.WriteLine($"  {string.Join(" | ", row)}");
-Console.WriteLine($"  inferred PII columns: {string.Join(", ", csv.ColumnEntities.Select(kvp => $"{kvp.Key}={kvp.Value}"))}");
+Console.WriteLine($"  columns with detections: {string.Join(", ", csv.ColumnEntities.Select(kvp => $"{kvp.Key}={kvp.Value}"))}");
 
 // ---------------------------------------------------------------------------
 // 4. batch over keyed records
@@ -239,6 +243,8 @@ else
 
     foreach (var (lang, text) in nerSamples)
     {
+        // the registry above was built for "en", so that is the analysis language for every sample;
+        // the NER recognizer is registered for any language and reads the German and Russian text as is
         var results = nerAnalyzer.Analyze(text, language: "en");
         var redacted = anonymizer.Anonymize(text, results);
         Console.WriteLine($"\n  [{lang}]");

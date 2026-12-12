@@ -4,25 +4,47 @@ namespace TasmanianDevil.Recognizers.India;
 
 /// <summary>
 /// Recognizes Indian vehicle registration numbers across the historical and current formats using
-/// regex, with validation against the state / RTO-district code map and diplomatic / foreign-mission
-/// rules. Validation can only promote a match (it never drops one).
+/// regex, with validation against the state / RTO-district code map and the diplomatic mission codes.
 /// </summary>
+/// <remarks>
+/// <para>
+/// A current-format number is written as one token (<c>MH12AB1234</c>) or with its groups separated
+/// by spaces or hyphens (<c>MH 12 AB 1234</c>, <c>MH-12-AB-1234</c>). The separated form is matched
+/// in capitals only - ignoring case there turns "at 10 am 2024" into a plate - and scores below the
+/// default threshold unless its state and district codes are valid or a context word is near.
+/// </para>
+/// <para>
+/// Validation promotes a match whose state and RTO-district codes are both known. For a diplomatic
+/// plate (<c>77CD1234</c>) it only rejects: an unknown mission code drops the match, a known one
+/// leaves the pattern score as it is, because nearly every one- or two-digit code is known.
+/// </para>
+/// </remarks>
 public sealed class InVehicleRegistrationRecognizer : PatternRecognizer
 {
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
         new Pattern("India Vehicle Registration (Very Weak)", @"\b[A-Z]{1}(?!0000)[0-9]{4}\b", 0.01),
-        new Pattern("India Vehicle Registration (Very Weak)", @"\b[A-Z]{2}(?!0000)\d{4}\b", 0.01),
-        new Pattern("India Vehicle Registration (Very Weak)", @"\b(I)(?!00000)\d{5}\b", 0.01),
-        new Pattern("India Vehicle Registration (Weak)", @"\b[A-Z]{3}(?!0000)\d{4}\b", 0.20),
-        new Pattern("India Vehicle Registration (Medium)", @"\b\d{1,3}(CD|CC|UN)[1-9]{1}[0-9]{1,3}\b", 0.40),
-        new Pattern("India Vehicle Registration", @"\b[A-Z]{2}\d{1}[A-Z]{1,3}(?!0000)\d{4}\b", 0.50),
-        new Pattern("India Vehicle Registration", @"\b[A-Z]{2}\d{2}[A-Z]{1,2}(?!0000)\d{4}\b", 0.50),
-        new Pattern("India Vehicle Registration", @"\b[2-9]{1}[1-9]{1}(BH)(?!0000)\d{4}[A-HJ-NP-Z]{2}\b", 0.85),
-        new Pattern("India Vehicle Registration", @"\b(?!00)\d{2}(A|B|C|D|E|F|H|K|P|R|X)\d{6}[A-Z]{1}\b", 0.85),
+        new Pattern("India Vehicle Registration (Very Weak)", @"\b[A-Z]{2}(?!0000)[0-9]{4}\b", 0.01),
+        new Pattern("India Vehicle Registration (Very Weak)", @"\b(I)(?!00000)[0-9]{5}\b", 0.01),
+        new Pattern("India Vehicle Registration (Weak)", @"\b[A-Z]{3}(?!0000)[0-9]{4}\b", 0.20),
+        new Pattern("India Vehicle Registration (Medium)", @"\b[0-9]{1,3}(CD|CC|UN)[1-9]{1}[0-9]{1,3}\b", 0.40),
+        new Pattern("India Vehicle Registration", @"\b[A-Z]{2}[0-9]{1}[A-Z]{1,3}(?!0000)[0-9]{4}\b", 0.50),
+        new Pattern("India Vehicle Registration", @"\b[A-Z]{2}[0-9]{2}[A-Z]{1,2}(?!0000)[0-9]{4}\b", 0.50),
+        new Pattern(
+            "India Vehicle Registration (separated)",
+            @"\b(?-i:[A-Z]{2}[ -]?[0-9]{1,2}[ -]?(?:[A-Z][ -]?)?[A-Z]{1,2}[ -]?(?!0000)[0-9]{4})\b",
+            0.30),
+        new Pattern("India Vehicle Registration", @"\b[2-9]{1}[1-9]{1}[ -]?(BH)[ -]?(?!0000)[0-9]{4}[ -]?[A-HJ-NP-Z]{2}\b", 0.85),
+        new Pattern("India Vehicle Registration", @"\b(?!00)[0-9]{2}(A|B|C|D|E|F|H|K|P|R|X)[0-9]{6}[A-Z]{1}\b", 0.85),
     ];
 
-    private static readonly IReadOnlyList<string> DefaultContext = ["RTO", "vehicle", "plate", "registration"];
+    // "registration" and "plate" on their own are left out: a conference registration or a lab plate
+    // has a reference of the same shape as the old short formats
+    private static readonly IReadOnlyList<string> DefaultContext =
+    [
+        "rto", "vehicle", "number plate", "numberplate", "license plate", "licence plate",
+        "registration plate", "car registration", "bike registration", "car number", "vahan",
+    ];
 
     private static readonly IReadOnlyList<(string, string)> ReplacementPairs = [("-", ""), (" ", ""), (":", "")];
 
@@ -58,57 +80,109 @@ public sealed class InVehicleRegistrationRecognizer : PatternRecognizer
     {
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Promotes (<c>true</c>) a match whose state and RTO-district codes are valid, rejects
+    /// (<c>false</c>) a diplomatic plate whose mission code is unknown, and abstains (<c>null</c>)
+    /// otherwise. Total: it never throws, whatever the input - digits from other scripts are simply
+    /// not treated as digits.
+    /// </summary>
+    /// <param name="patternText">The matched text.</param>
     public override bool? ValidateResult(string patternText)
     {
-        var value = SanitizeValue(patternText, ReplacementPairs);
+        if (string.IsNullOrEmpty(patternText))
+        {
+            return null;
+        }
+
+        var value = SanitizeValue(patternText, ReplacementPairs).ToUpperInvariant();
+
+        if (DiplomaticMission(value) is { } mission)
+        {
+            // a known mission code proves little - every code up to 80 is one - so it never promotes
+            return mission is (>= 1 and <= 80) || ForeignMissionCodes.Contains(mission) ? null : false;
+        }
+
         if (value.Length < 8)
         {
             return null;
         }
 
-        var firstTwo = value[..2].ToUpperInvariant();
+        var firstTwo = value[..2];
         if (!TwoFactorRegistrationPrefix.Contains(firstTwo))
         {
             return null;
         }
 
-        if (char.IsDigit(value[2]))
+        // ASCII digits only: char.IsDigit also accepts digits from other scripts, which the district
+        // map does not contain and which the invariant-culture parser rejects
+        if (char.IsAsciiDigit(value[2]))
         {
-            var distCode = char.IsDigit(value[3]) ? value[2..4] : value[2..3];
-            var registrationDigits = value[^4..];
-            if (registrationDigits.All(char.IsDigit))
+            var distCode = char.IsAsciiDigit(value[3]) ? value[2..4] : value[2..3];
+            if (TryParseAsciiNumber(value.AsSpan(value.Length - 4), out var reg) &&
+                reg is > 0 and <= 9999 &&
+                StateRtoDistrictMap.TryGetValue(firstTwo, out var districts) &&
+                districts.Contains(distCode))
             {
-                var reg = int.Parse(registrationDigits, System.Globalization.CultureInfo.InvariantCulture);
-                if (reg is > 0 and <= 9999 &&
-                    StateRtoDistrictMap.TryGetValue(firstTwo, out var districts) &&
-                    districts.Contains(distCode))
-                {
-                    return true;
-                }
-            }
-        }
-
-        foreach (var diplomatic in DiplomaticCodes)
-        {
-            var idx = value.IndexOf(diplomatic, StringComparison.Ordinal);
-            if (idx < 0)
-            {
-                continue;
-            }
-
-            var prefix = value[..idx];
-            if (prefix.Length > 0 && prefix.All(char.IsDigit))
-            {
-                var p = int.Parse(prefix, System.Globalization.CultureInfo.InvariantCulture);
-                if ((p is >= 1 and <= 80) || ForeignMissionCodes.Contains(p))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 
         return null;
+    }
+
+    // the mission code of a diplomatic plate - one to three digits, then CD, CC or UN, then the
+    // serial - or null when the value is not one
+    private static int? DiplomaticMission(string value)
+    {
+        var digits = 0;
+        while (digits < value.Length && char.IsAsciiDigit(value[digits]))
+        {
+            digits++;
+        }
+
+        if (digits is < 1 or > 3 || value.Length < digits + 3)
+        {
+            return null;
+        }
+
+        var code = value.AsSpan(digits, 2);
+        var serial = value.AsSpan(digits + 2);
+        foreach (var diplomatic in DiplomaticCodes)
+        {
+            if (code.SequenceEqual(diplomatic) &&
+                TryParseAsciiNumber(serial, out _) &&
+                TryParseAsciiNumber(value.AsSpan(0, digits), out var mission))
+            {
+                return mission;
+            }
+        }
+
+        return null;
+    }
+
+    // parses a non-empty run of ASCII digits; false for anything else (other scripts, signs,
+    // whitespace, overflow) instead of throwing
+    private static bool TryParseAsciiNumber(ReadOnlySpan<char> text, out int value)
+    {
+        value = 0;
+        if (text.IsEmpty)
+        {
+            return false;
+        }
+
+        foreach (var c in text)
+        {
+            if (!char.IsAsciiDigit(c))
+            {
+                return false;
+            }
+        }
+
+        return int.TryParse(
+            text,
+            System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out value);
     }
 
     // two-digit zero-padded codes from..to inclusive, minus the excluded values

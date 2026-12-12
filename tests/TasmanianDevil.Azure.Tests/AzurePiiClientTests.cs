@@ -37,6 +37,10 @@ public class AzurePiiClientTests
         }
         """;
 
+    // the request text that sample response belongs to
+    private const string DocumentedSampleText =
+        "We went to Contoso foodplace located at downtown Seattle last week for a dinner party, and we adore the spot! They provide marvelous food and they have a great menu. The chief cook happens to be the owner (I think his name is John Doe) and he is super nice, coming out of the kitchen and greeted us all.";
+
     [Fact]
     public async Task DetectAsync_ShouldParseTheDocumentedSampleResponse()
     {
@@ -49,10 +53,33 @@ public class AzurePiiClientTests
             SubscriptionKey = "key",
         });
 
-        var result = await client.DetectAsync("...", "en");
+        var result = await client.DetectAsync(DocumentedSampleText, "en");
 
         result.Entities.Should().ContainSingle();
         result.Entities[0].Should().Be(new AzurePiiEntity("John Doe", "Person", null, 226, 8, 0.98));
+        DocumentedSampleText.Substring(226, 8).Should().Be("John Doe");
+    }
+
+    [Fact]
+    public async Task DetectAsync_ShouldSendTheWholeTextAsDocumentOne_ForAShortText()
+    {
+        var handler = new CapturingHandler(DocumentedSampleResponse);
+        using var httpClient = new HttpClient(handler);
+        var client = new AzurePiiClient(httpClient, new AzurePiiOptions
+        {
+            SupportedEntities = ["PERSON"],
+            Endpoint = "https://my-resource.cognitiveservices.azure.com",
+            SubscriptionKey = "key",
+        });
+
+        await client.DetectAsync(DocumentedSampleText, "de");
+
+        handler.RequestCount.Should().Be(1);
+        var documents = JsonDocument.Parse(handler.LastRequestBody!).RootElement.GetProperty("analysisInput").GetProperty("documents");
+        documents.GetArrayLength().Should().Be(1);
+        documents[0].GetProperty("id").GetString().Should().Be("1");
+        documents[0].GetProperty("language").GetString().Should().Be("de");
+        documents[0].GetProperty("text").GetString().Should().Be(DocumentedSampleText);
     }
 
     [Fact]
@@ -70,7 +97,7 @@ public class AzurePiiClientTests
             SubscriptionKey = "key",
         });
 
-        var act = async () => await client.DetectAsync("", "en");
+        var act = async () => await client.DetectAsync("some text", "en");
 
         (await act.Should().ThrowAsync<AzurePiiException>()).Which.Code.Should().Be("InvalidDocument");
     }
@@ -87,7 +114,7 @@ public class AzurePiiClientTests
             SubscriptionKey = "key",
         });
 
-        await client.DetectAsync("hi", "en");
+        await client.DetectAsync(DocumentedSampleText, "en");
 
         handler.LastRequestUri.Should().Be("https://my-resource.cognitiveservices.azure.com/language/:analyze-text?api-version=2024-11-01");
     }
@@ -108,7 +135,7 @@ public class AzurePiiClientTests
             LoggingOptOut = true,
         });
 
-        await client.DetectAsync("hi", "en");
+        await client.DetectAsync(DocumentedSampleText, "en");
 
         var body = JsonDocument.Parse(handler.LastRequestBody!).RootElement;
         var parameters = body.GetProperty("parameters");
@@ -130,7 +157,7 @@ public class AzurePiiClientTests
             SubscriptionKey = "secret-key",
         });
 
-        await client.DetectAsync("hi", "en");
+        await client.DetectAsync(DocumentedSampleText, "en");
 
         handler.LastRequestHeaders!.GetValues("Ocp-Apim-Subscription-Key").Should().ContainSingle("secret-key");
     }
@@ -147,7 +174,7 @@ public class AzurePiiClientTests
             TokenProvider = _ => new ValueTask<string>("aad-token"),
         });
 
-        await client.DetectAsync("hi", "en");
+        await client.DetectAsync(DocumentedSampleText, "en");
 
         handler.LastRequestHeaders!.Authorization!.Scheme.Should().Be("Bearer");
         handler.LastRequestHeaders!.Authorization!.Parameter.Should().Be("aad-token");
@@ -165,7 +192,7 @@ public class AzurePiiClientTests
             SubscriptionKey = "key",
         });
 
-        var result = await client.DetectAsync("hi", "en");
+        var result = await client.DetectAsync(DocumentedSampleText, "en");
 
         result.RedactedText.Should().BeNull();
     }
@@ -183,7 +210,7 @@ public class AzurePiiClientTests
             PassthroughRedactedText = true,
         });
 
-        var result = await client.DetectAsync("hi", "en");
+        var result = await client.DetectAsync(DocumentedSampleText, "en");
 
         result.RedactedText.Should().Contain("********");
     }
@@ -217,9 +244,11 @@ public class AzurePiiClientTests
         public string? LastRequestUri { get; private set; }
         public string? LastRequestBody { get; private set; }
         public System.Net.Http.Headers.HttpRequestHeaders? LastRequestHeaders { get; private set; }
+        public int RequestCount { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            RequestCount++;
             LastRequestUri = request.RequestUri?.ToString();
             LastRequestHeaders = request.Headers;
             LastRequestBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);

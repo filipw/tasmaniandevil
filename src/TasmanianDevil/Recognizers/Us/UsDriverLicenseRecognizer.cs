@@ -19,8 +19,14 @@ public sealed class UsDriverLicenseRecognizer : PatternRecognizer
             0.01),
     ];
 
+    // both spellings of "licence" are listed because they do not share a stem. "permit" and
+    // "identification" on their own ("building permit 48392017") are too general to be evidence, and
+    // so is "driving", which has the stem of "drive" ("hard drive 48392017"); the phrases that name
+    // the document are listed instead.
     private static readonly IReadOnlyList<string> DefaultContext =
-        ["driver", "license", "permit", "lic", "identification", "dls", "cdls", "lic#", "driving"];
+    [
+        "driver", "license", "licence", "lic", "dl", "dls", "cdl", "cdls", "driving permit", "learner permit",
+    ];
 
     /// <summary>Initializes a new instance of the <see cref="UsDriverLicenseRecognizer"/> class.</summary>
     public UsDriverLicenseRecognizer(string supportedEntity = "US_DRIVER_LICENSE", string supportedLanguage = "en")

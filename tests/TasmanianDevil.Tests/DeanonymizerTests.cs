@@ -151,9 +151,12 @@ public class DeanonymizerTests
 
         PiiDeidentificationResult.FromEngineResult(anonymized).IsReversible.Should().BeFalse();
 
-        var act = () => _deanonymizer.Deanonymize(anonymized.Text, anonymized.Items, DecryptWith(Key));
+        // a replaced span has nothing to decrypt: it is left as it is and reported, not thrown on
+        var restored = _deanonymizer.Deanonymize(anonymized.Text, anonymized.Items, DecryptWith(Key));
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*non-reversible*");
+        restored.Text.Should().Be(anonymized.Text);
+        restored.Items.Should().BeEmpty();
+        restored.Unrestored.Should().ContainSingle().Which.Operator.Should().Be("replace");
     }
 
     [Theory]
@@ -166,10 +169,11 @@ public class DeanonymizerTests
     }
 
     [Fact]
-    public void ShouldReportEncryptAndCustomAsReversible()
+    public void ShouldReportEncryptAndKeepAsReversible_ButNotCustom()
     {
         DeanonymizerEngine.IsReversible("encrypt").Should().BeTrue();
-        DeanonymizerEngine.IsReversible("custom").Should().BeTrue();
+        DeanonymizerEngine.IsReversible("keep").Should().BeTrue("a kept span was never changed");
+        DeanonymizerEngine.IsReversible("custom").Should().BeFalse("the engine cannot know what the lambda did");
     }
 
     [Fact]

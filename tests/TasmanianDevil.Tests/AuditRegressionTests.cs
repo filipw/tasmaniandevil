@@ -22,20 +22,10 @@ public class AuditRegressionTests
 {
     private static readonly string[] All = [];
 
-    // Regex.Matches is lazy, so a match timeout surfaces while ENUMERATING the MatchCollection.
-    // Guarding only the Matches() call let the exception escape all the way out of Analyze.
+    // The built-in patterns must not time out on text that made the old email/URL patterns
+    // backtrack quadratically.
     [Fact]
-    public void Analyze_ShouldNotThrow_WhenAPatternExceedsItsMatchTimeout()
-    {
-        var hostile = new string('a', 60) + "." + string.Concat(Enumerable.Repeat("a.", 600)) + "!";
-
-        var act = () => new PiiEngine().Analyze(hostile + " contact real@example.com");
-
-        act.Should().NotThrow<RegexMatchTimeoutException>();
-    }
-
-    [Fact]
-    public void Analyze_ShouldStillDetectOtherEntities_WhenOnePatternTimesOut()
+    public void Analyze_ShouldNotTimeOut_OnTextThatMadeTheOldUrlPatternBacktrack()
     {
         var hostile = new string('a', 60) + "." + string.Concat(Enumerable.Repeat("a.", 600)) + "!";
 
@@ -44,15 +34,21 @@ public class AuditRegressionTests
         results.Should().Contain(r => r.EntityType == PiiEntities.EmailAddress);
     }
 
+    // A pattern that does exceed its budget means PII it would have found is not redacted. That is
+    // reported to the caller as an error - never swallowed into a clean-looking result.
     [Fact]
-    public void OnRegexTimeout_ShouldBeInvoked_SoTheDetectionGapIsObservable()
+    public void Analyze_ShouldThrowRecognizerTimeoutException_WhenAPatternExceedsItsMatchTimeout()
     {
-        var recognizer = new TimeoutReportingRecognizer();
+        var recognizer = new CatastrophicRecognizer();
         var hostile = new string('a', 60) + "." + string.Concat(Enumerable.Repeat("a.", 600)) + "!";
 
-        recognizer.Analyze(hostile, All);
+        var act = () => recognizer.Analyze(hostile, All);
 
-        recognizer.Timeouts.Should().BeGreaterThan(0, "a skipped pattern means PII it would have found is not redacted");
+        var thrown = act.Should().Throw<RecognizerTimeoutException>().Which;
+        thrown.RecognizerName.Should().Be(recognizer.Name);
+        thrown.PatternName.Should().Be("catastrophic");
+        thrown.InnerException.Should().BeNull("RegexMatchTimeoutException.Input holds the analyzed text");
+        thrown.Message.Should().NotContain("aaaa", "the analyzed text must never leak into an exception message");
     }
 
     // IgnoreCase without CultureInvariant folds case using CultureInfo.CurrentCulture, so the same
@@ -74,8 +70,16 @@ public class AuditRegressionTests
         {
             CultureInfo.CurrentCulture = new CultureInfo(culture);
 
-            // U+0131 is equivalent to 'I' only under Turkish-style case folding
-            new Regex("^[a-zA-Z]$", PatternRecognizer.DefaultRegexOptions).IsMatch("ı").Should().BeFalse();
+            // under Turkish-style case folding 'i' and 'I' are not each other's case, so a
+            // culture-sensitive match would lose the lowercase IBAN and the upper-case deny-list hit
+            using var engine = new PiiEngine(extraRecognizers:
+            [
+                new PatternRecognizer("CITY", denyList: ["istanbul"]),
+            ]);
+
+            var results = engine.Analyze("iban: gb82 west 1234 5698 7654 32, office ISTANBUL, mail INFO@EXAMPLE.COM");
+
+            results.Select(r => r.EntityType).Should().Contain([PiiEntities.IbanCode, "CITY", PiiEntities.EmailAddress]);
         }
         finally
         {
@@ -242,7 +246,7 @@ public class AuditRegressionTests
         using var engine = new PiiEngine(new PiiOptions { Replacement = "[REDACTED]" });
         IReadOnlyList<string>[] rows = [["a@b.com"]];
 
-        var withOptions = engine.AnonymizeCsv(["m"], rows, new StructuredCsvOptions { SampleSize = 10 });
+        var withOptions = engine.AnonymizeCsv(["m"], rows, new StructuredCsvOptions { IncludeColumns = ["m"] });
 
         withOptions.Rows[0][0].Should().Be("[REDACTED]");
     }
@@ -308,9 +312,9 @@ public class AuditRegressionTests
         var recognizer = new EmailRecognizer();
         using var engine = new PiiEngine(new PiiOptions(), extraRecognizers: [recognizer, recognizer]);
 
-        var act = () => engine.Analyze("a@b.com");
+        var results = engine.Analyze("a@b.com");
 
-        act.Should().NotThrow();
+        results.Should().ContainSingle().Which.EntityType.Should().Be(PiiEntities.EmailAddress);
     }
 
     // the dictionary overload substituted an empty detection list for a missing key, returning that
@@ -324,7 +328,8 @@ public class AuditRegressionTests
 
         var act = () => new BatchAnonymizerEngine().Anonymize(texts, detections);
 
-        act.Should().Throw<ArgumentException>().WithMessage("*no entry for key 'b'*");
+        // the record is named by position: a key can itself be personal data
+        act.Should().Throw<ArgumentException>().WithMessage("*Entry 1 of texts*no detection list*");
     }
 
     // 'A-Z]{2}' was missing its opening bracket, matching the literal text "A-Z]]12345"
@@ -367,17 +372,19 @@ public class AuditRegressionTests
         Text[result.Start..result.End].Should().Be("AB123456A");
     }
 
-    // age identifiers run 01-49 and 51-99; '>= 2' dropped 2001 plates and 29/79 were a time bomb
+    // age identifiers run 01-49 and 51-99; '>= 2' dropped 2001 plates and 29/79 were a time bomb.
+    // A plausible plate is only "not invalid" (null): the format has no checksum, so it is never
+    // promoted to certainty - it needs context to clear the threshold.
     [Theory]
-    [InlineData("AB01CDE", true)]
-    [InlineData("AB25CDE", true)]
-    [InlineData("AB30CDE", true)]
-    [InlineData("AB49CDE", true)]
-    [InlineData("AB51CDE", true)]
-    [InlineData("AB80CDE", true)]
+    [InlineData("AB01CDE", null)]
+    [InlineData("AB25CDE", null)]
+    [InlineData("AB30CDE", null)]
+    [InlineData("AB49CDE", null)]
+    [InlineData("AB51CDE", null)]
+    [InlineData("AB80CDE", null)]
     [InlineData("AB50CDE", false)]
     [InlineData("AB00CDE", false)]
-    public void UkVehicleRegistration_ShouldAcceptEveryRealAgeIdentifier(string plate, bool expected)
+    public void UkVehicleRegistration_ShouldAcceptEveryRealAgeIdentifier(string plate, bool? expected)
     {
         new UkVehicleRegistrationRecognizer().ValidateResult(plate).Should().Be(expected);
     }
@@ -407,29 +414,37 @@ public class AuditRegressionTests
         falsePositives.Should().Be(0);
     }
 
-    // a Regex could be returned paired with options it was not compiled with
+    // a Regex could be returned paired with options it was not compiled with. The race was on a
+    // pattern's first use, so every round starts a fresh pattern and releases all threads at once.
     [Fact]
-    public async Task PatternGetCompiled_ShouldBeSafeUnderConcurrentAccess()
+    public void PatternGetCompiled_ShouldBeSafeUnderConcurrentFirstUse()
     {
-        var pattern = new Pattern("t", @"\d{4}", 1.0);
+        RegexOptions[] variants = [RegexOptions.None, RegexOptions.IgnoreCase, RegexOptions.Multiline, RegexOptions.Singleline];
         var mismatches = 0;
 
-        await Task.WhenAll(
-            Task.Run(() => Probe(RegexOptions.None)),
-            Task.Run(() => Probe(RegexOptions.IgnoreCase)));
+        for (var round = 0; round < 300; round++)
+        {
+            var pattern = new Pattern("t", @"\d{4}", 1.0);
+            using var barrier = new Barrier(variants.Length * 2);
+            var threads = Enumerable.Range(0, variants.Length * 2).Select(i => new Thread(() =>
+            {
+                var options = variants[i % variants.Length];
+                barrier.SignalAndWait();
+                for (var k = 0; k < 20; k++)
+                {
+                    var regex = pattern.GetCompiled(options, TimeSpan.FromSeconds(1 + (k % 2)));
+                    if (regex.Options != options || regex.MatchTimeout != TimeSpan.FromSeconds(1 + (k % 2)))
+                    {
+                        Interlocked.Increment(ref mismatches);
+                    }
+                }
+            })).ToList();
+
+            threads.ForEach(t => t.Start());
+            threads.ForEach(t => t.Join());
+        }
 
         mismatches.Should().Be(0);
-
-        void Probe(RegexOptions options)
-        {
-            for (var i = 0; i < 50_000; i++)
-            {
-                if (pattern.GetCompiled(options, TimeSpan.FromSeconds(1)).Options != options)
-                {
-                    Interlocked.Increment(ref mismatches);
-                }
-            }
-        }
     }
 
     [Fact]
@@ -488,11 +503,16 @@ public class AuditRegressionTests
     {
         var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
         var raw = System.Buffers.Text.Base64Url.DecodeFromChars(AesCipher.Encrypt(key, "alice@x.com"));
-        raw[0] = 0x02;
+
+        // 0x01 is the older format the reader still accepts, so the marker passes the format check
+        // and only the associated data, which carries the version the token was sealed with, can
+        // reject it
+        raw[0].Should().Be(0x02);
+        raw[0] = 0x01;
 
         var act = () => AesCipher.Decrypt(key, System.Buffers.Text.Base64Url.EncodeToString(raw));
 
-        act.Should().Throw<System.Security.Cryptography.CryptographicException>(
+        act.Should().ThrowExactly<System.Security.Cryptography.AuthenticationTagMismatchException>(
             "the version byte is bound in as associated data");
     }
 
@@ -548,18 +568,14 @@ public class AuditRegressionTests
         return System.Buffers.Text.Base64Url.EncodeToString(combined);
     }
 
-    private sealed class TimeoutReportingRecognizer : PatternRecognizer
+    private sealed class CatastrophicRecognizer : PatternRecognizer
     {
-        public TimeoutReportingRecognizer()
+        public CatastrophicRecognizer()
             : base(
                 "TEST_ENTITY",
                 patterns: [new Pattern("catastrophic", @"([a-z0-9.\-]{1,253}[.])+[a-z]{2,}(/[^\s]*)?", 0.5)],
                 timeout: TimeSpan.FromMilliseconds(50))
         {
         }
-
-        public int Timeouts { get; private set; }
-
-        protected override void OnRegexTimeout(Pattern pattern, RegexMatchTimeoutException exception) => Timeouts++;
     }
 }
