@@ -70,7 +70,48 @@ internal static class TopLevelDomains
         "zw",
     };
 
+    // Top-level domains that are, far more often, something else when they follow a dot in running
+    // text: a file extension ("README.md", "main.py", "libssl.so") or a member name in source code
+    // ("user.id", "self.name", "rect.top"). A bare host ending in one of these needs more than its
+    // shape to count as a URL - see UrlRecognizer. Curated by hand; when in doubt a domain stays out,
+    // because an entry here costs recall for every site under it.
+    private static readonly HashSet<string> Ambiguous = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "app", "audio", "bar", "best", "black", "blue", "build", "cab", "car", "cards", "cash", "cat",
+        "cc", "center", "chat", "city", "click", "codes", "company", "contact", "credit", "date", "day",
+        "dog", "download", "email", "events", "family", "fit", "fun", "game", "games", "gd", "global",
+        "gold", "green", "group", "help", "host", "id", "info", "int", "life", "link", "live", "md",
+        "media", "ml", "mm", "mov", "name", "network", "new", "now", "one", "page", "parts", "photo",
+        "photos", "pink", "place", "plus", "pm", "post", "pro", "properties", "property", "ps", "pub",
+        "py", "red", "report", "rest", "review", "reviews", "rs", "run", "sh", "show", "so", "space",
+        "style", "support", "tax", "team", "tf", "today", "tools", "top", "video", "watch", "work",
+        "works", "world", "zone",
+    };
+
+    // second-level labels registries sell names under ("example.co.id", "example.com.py")
+    private static readonly HashSet<string> RegistrySecondLevel = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ac", "co", "com", "edu", "go", "gov", "mil", "ne", "net", "or", "org",
+    };
+
     /// <summary>Returns <c>true</c> when <paramref name="label"/> is a known top-level domain (case-insensitive).</summary>
     public static bool Contains(ReadOnlySpan<char> label) =>
         Known.GetAlternateLookup<ReadOnlySpan<char>>().Contains(label);
+
+    /// <summary>
+    /// Returns <c>true</c> when <paramref name="label"/> is a top-level domain that is more often a
+    /// file extension or a member name than a domain (case-insensitive).
+    /// </summary>
+    public static bool IsAmbiguous(ReadOnlySpan<char> label) =>
+        Ambiguous.GetAlternateLookup<ReadOnlySpan<char>>().Contains(label);
+
+    /// <summary>
+    /// Returns <c>true</c> when <paramref name="label"/> is a second-level label that a registry sells
+    /// names under, such as the <c>co</c> of <c>example.co.id</c> (case-insensitive).
+    /// </summary>
+    public static bool IsRegistrySecondLevel(ReadOnlySpan<char> label) =>
+        RegistrySecondLevel.GetAlternateLookup<ReadOnlySpan<char>>().Contains(label);
+
+    /// <summary>The ambiguous top-level domains, for tests.</summary>
+    internal static IReadOnlyCollection<string> AmbiguousDomains => Ambiguous;
 }

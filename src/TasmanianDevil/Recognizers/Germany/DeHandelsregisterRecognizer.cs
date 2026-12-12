@@ -10,7 +10,7 @@ public sealed class DeHandelsregisterRecognizer : PatternRecognizer
 {
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
-        new Pattern("Handelsregisternummer HRA/HRB", @"\bHR[AB]\s*\d{1,6}\b", 0.5),
+        new Pattern("Handelsregisternummer HRA/HRB", @"\bHR[AB]\s{0,3}[0-9]{1,6}\b", 0.5),
     ];
 
     private static readonly IReadOnlyList<string> DefaultContext =

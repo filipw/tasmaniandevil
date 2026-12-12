@@ -8,5 +8,8 @@ namespace TasmanianDevil.Remote;
 /// <param name="Type">The detector's entity type identifier (e.g. <c>PERSON</c>, <c>ADDRESS</c>).</param>
 /// <param name="Start">Start offset (inclusive), in UTF-16 code units.</param>
 /// <param name="End">End offset (exclusive), in UTF-16 code units.</param>
-/// <param name="Score">Confidence score in the range [0, 1].</param>
+/// <param name="Score">
+/// Confidence score in the range [0, 1]. Values outside it are clamped by
+/// <see cref="RemotePiiRecognizer"/>; <see cref="double.NaN"/> is rejected as a malformed entity.
+/// </param>
 public sealed record RemotePiiEntity(string Type, int Start, int End, double Score);

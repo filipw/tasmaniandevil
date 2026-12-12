@@ -1,49 +1,201 @@
 name: Release
 
-# Publishes TasmanianDevil, TasmanianDevil.Onnx, TasmanianDevil.Remote, and TasmanianDevil.Azure to
-# NuGet on a version tag, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
-# Note: TasmanianDevil.Onnx depends on Kyoto, so publish the Kyoto package first.
+# Publishes TasmanianDevil, TasmanianDevil.Onnx, TasmanianDevil.Remote and TasmanianDevil.Azure to NuGet.
+#
+# How to release
+#   1. Set <VersionPrefix> in Directory.Build.props (the source of truth for the version), update
+#      CHANGELOG.md, and merge to the default branch.
+#   2. Tag that commit and push the tag: `git tag v0.4.0 && git push origin v0.4.0`.
+#      A prerelease is `v0.4.0-rc.1`: the same VersionPrefix, and the part after the dash becomes
+#      the version suffix.
+#
+# The run publishes nothing when the tag is not vMAJOR.MINOR.PATCH[-suffix], when its version differs
+# from VersionPrefix, when the tagged commit is not on the default branch, or when a test fails.
+# A version can be published once: pushing a tag for a version that is already on nuget.org fails
+# at the push step instead of being skipped. If a push fails part-way, the packages that did go
+# out cannot be replaced; the built packages are kept as the `packages` artifact of the run.
+#
+# TasmanianDevil.Onnx depends on Kyoto, so the Kyoto version it references must already be on nuget.org.
 on:
   push:
-    tags: ['v*']
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
 
-permissions:
-  id-token: write   # required for the OIDC token exchange
-  contents: read
+# nothing by default; each job asks for what it needs
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
-  publish:
+  # Builds, tests and packs without any publishing credential: restored packages, build targets and
+  # test code all run here, and none of them can ask for the OIDC token that publishes to NuGet.
+  build:
+    name: Build, test and pack
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      # the tag is attacker-controllable text: it reaches the scripts only through the environment,
+      # never by being pasted into them, and is checked before anything else runs
+      - name: Validate the tag
+        id: tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C   # [0-9] and [A-Za-z] mean ASCII only
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The tag is not of the form vMAJOR.MINOR.PATCH[-suffix]; nothing was published."
+            exit 1
+          fi
+          version="${TAG#v}"
+          prefix="${version%%-*}"
+          suffix=""
+          if [[ "$version" == *-* ]]; then
+            suffix="${version#*-}"
+          fi
+          {
+            echo "version=$version"
+            echo "prefix=$prefix"
+            echo "suffix=$suffix"
+          } >> "$GITHUB_OUTPUT"
+
+      # actions are pinned to a full commit SHA; the comment names the release the SHA belongs to
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0              # all branches, to check where the tagged commit lives
+          persist-credentials: false
+
+      - name: Require the tagged commit to be on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          branch="refs/remotes/origin/$DEFAULT_BRANCH"
+          if ! git rev-parse --verify --quiet "$branch^{commit}" > /dev/null; then
+            echo "::error::Cannot find the default branch in the checkout; nothing was published."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" "$branch"; then
+            echo "::error::The tagged commit is not on the default branch; nothing was published."
+            exit 1
+          fi
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore TasmanianDevil.slnx
+
+      # Directory.Build.props is the source of truth for the version; the tag has to agree with it
+      - name: Require the tag to match VersionPrefix
+        env:
+          TAG_PREFIX: ${{ steps.tag.outputs.prefix }}
+        run: |
+          set -euo pipefail
+          props_prefix="$(dotnet msbuild src/TasmanianDevil/TasmanianDevil.csproj -getProperty:VersionPrefix | tail -n 1 | tr -d '[:space:]')"
+          if [[ -z "$props_prefix" || "$props_prefix" != "$TAG_PREFIX" ]]; then
+            echo "::error::The tag does not match VersionPrefix in Directory.Build.props ('$props_prefix'); nothing was published."
+            exit 1
+          fi
+
+      # ContinuousIntegrationBuild is switched on for GitHub Actions in Directory.Build.props
+      - name: Build
+        env:
+          VERSION_SUFFIX: ${{ steps.tag.outputs.suffix }}
+        run: dotnet build TasmanianDevil.slnx -c Release --no-restore "-p:VersionSuffix=$VERSION_SUFFIX"
+
+      - name: Test
+        run: dotnet test TasmanianDevil.slnx -c Release --no-build
+
+      # --no-build: the packages contain the binaries that were just tested, not a second build
+      - name: Pack
+        env:
+          VERSION_SUFFIX: ${{ steps.tag.outputs.suffix }}
+        run: dotnet pack TasmanianDevil.slnx -c Release --no-build -o artifacts "-p:VersionSuffix=$VERSION_SUFFIX"
+
+      - name: Check the packages
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          for id in TasmanianDevil TasmanianDevil.Onnx TasmanianDevil.Remote TasmanianDevil.Azure; do
+            for extension in nupkg snupkg; do
+              if [[ ! -f "artifacts/$id.$VERSION.$extension" ]]; then
+                echo "::error::Expected package artifacts/$id.$VERSION.$extension was not produced."
+                exit 1
+              fi
+            done
+            # listed into a variable first: with pipefail, grep -q closing the pipe early could fail the pipeline
+            entries="$(unzip -Z1 "artifacts/$id.$VERSION.nupkg")"
+            if ! grep -qx 'THIRD_PARTY_NOTICES.txt' <<< "$entries"; then
+              echo "::error::$id.$VERSION.nupkg does not contain THIRD_PARTY_NOTICES.txt."
+              exit 1
+            fi
+          done
+          count="$(find artifacts -maxdepth 1 -type f | wc -l | tr -d '[:space:]')"
+          if [[ "$count" != "8" ]]; then
+            echo "::error::Expected exactly 8 files in artifacts, found $count."
+            exit 1
+          fi
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: packages
+          path: artifacts/
+          if-no-files-found: error
+
+  # The only job that can obtain the publishing credential. It checks out no code and runs nothing
+  # from the repository: it downloads the packages built above and pushes them.
+  publish:
+    name: Publish to NuGet
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write   # OIDC token exchanged for a short-lived NuGet API key (trusted publishing)
+    steps:
+      - name: Download the packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages
+          path: artifacts
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '10.0.x'
 
-      - name: Provision empty local feed
-        run: mkdir -p ../.local-nuget
-
-      - name: Derive version from tag
-        id: ver
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Test
-        run: dotnet test TasmanianDevil.slnx -c Release
-
-      - name: Pack
-        run: |
-          dotnet pack src/TasmanianDevil/TasmanianDevil.csproj -c Release -p:Version=${{ steps.ver.outputs.version }} -o artifacts
-          dotnet pack src/TasmanianDevil.Onnx/TasmanianDevil.Onnx.csproj -c Release -p:Version=${{ steps.ver.outputs.version }} -o artifacts
-          dotnet pack src/TasmanianDevil.Remote/TasmanianDevil.Remote.csproj -c Release -p:Version=${{ steps.ver.outputs.version }} -o artifacts
-          dotnet pack src/TasmanianDevil.Azure/TasmanianDevil.Azure.csproj -c Release -p:Version=${{ steps.ver.outputs.version }} -o artifacts
-
       - name: NuGet trusted publishing login
-        uses: NuGet/login@v1
         id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: ${{ vars.NUGET_USER }}
 
+      # no --skip-duplicate: a version that already exists on nuget.org is an error, not a no-op.
+      # the core package goes first because the add-ons depend on it; each .snupkg is pushed with
+      # its .nupkg
       - name: Push to NuGet
-        run: dotnet nuget push "artifacts/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          for id in TasmanianDevil TasmanianDevil.Onnx TasmanianDevil.Remote TasmanianDevil.Azure; do
+            dotnet nuget push "artifacts/$id.$VERSION.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+          done

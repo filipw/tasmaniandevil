@@ -66,7 +66,7 @@ public class StructuredEngineTests
         const string json = """{ "email": "john@example.com" }""";
         var operators = new Dictionary<string, OperatorConfig>
         {
-            ["EMAIL_ADDRESS"] = new("hash", new Dictionary<string, object> { [OperatorParams.Salt] = "0123456789abcdef" }),
+            ["EMAIL_ADDRESS"] = new("hash", new Dictionary<string, object> { [OperatorParams.Key] = "0123456789abcdef" }),
         };
 
         var node = JsonNode.Parse(_engine.AnonymizeJson(json, operators: operators))!;
@@ -149,7 +149,7 @@ public class StructuredEngineTests
         {
             Operators = new Dictionary<string, OperatorConfig>
             {
-                ["EMAIL_ADDRESS"] = new("hash", new Dictionary<string, object> { [OperatorParams.Salt] = "0123456789abcdef" }),
+                ["EMAIL_ADDRESS"] = new("hash", new Dictionary<string, object> { [OperatorParams.Key] = "0123456789abcdef" }),
             },
         };
 
@@ -161,7 +161,8 @@ public class StructuredEngineTests
     [Fact]
     public void ShouldWorkWithCountryPacks_InCsv()
     {
-        // a custom analyzer with the india pack detects Aadhaar (Verhoeff-valid, scores MaxScore)
+        // a custom analyzer with the india pack detects Aadhaar; the column header is the context
+        // that a bare Verhoeff-valid number needs
         var analyzer = new AnalyzerEngine(
             PiiRecognizers.CreateRegistry("en", ["in"]),
             new LemmaContextAwareEnhancer());

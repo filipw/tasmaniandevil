@@ -17,16 +17,19 @@ public sealed record StructuredCsvOptions
     public IReadOnlyDictionary<string, OperatorConfig>? Operators { get; init; }
 
     /// <summary>
-    /// When set, only these columns are processed (an explicit allowlist) and every other named column
-    /// is left untouched. Names are matched exactly against the header; a name that is not in the
-    /// header is an error rather than a silently ignored entry. Cells beyond the header's width have no
-    /// name and are always processed.
+    /// When set and not empty, only these columns are processed (an explicit allowlist) and every
+    /// other named column is left untouched, whatever it contains. When null or empty, all columns
+    /// are processed. Names are matched exactly against the header, including case and white space;
+    /// a name that is not in the header is an error rather than a silently ignored entry, and a name
+    /// the header has more than once selects every column that carries it. Cells beyond the header's
+    /// width have no name and are always processed.
     /// </summary>
     public IReadOnlyList<string>? IncludeColumns { get; init; }
 
     /// <summary>
     /// Columns that are never processed (a denylist). Takes precedence over
-    /// <see cref="IncludeColumns"/>. A name that is not in the header is an error.
+    /// <see cref="IncludeColumns"/>. Names are matched the same way; a name that is not in the header
+    /// is an error.
     /// </summary>
     public IReadOnlyList<string>? ExcludeColumns { get; init; }
 }

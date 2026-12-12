@@ -6,29 +6,33 @@ namespace TasmanianDevil.Recognizers.Uk;
 /// Recognizes UK vehicle registration numbers across the current, prefix and suffix formats using
 /// regex. A current-format match with an impossible age identifier (00 or 50) is dropped; every other
 /// match keeps its pattern score, which is below the default threshold, so a context word is required.
+/// Plates are matched in capitals, or in any case when written without a separator.
 /// </summary>
 public sealed class UkVehicleRegistrationRecognizer : PatternRecognizer
 {
+    // A plate is written in capitals, with or without a separator. Ignoring case on the separated
+    // forms turns ordinary prose into plates ("the car was 3 m long", "an Audi A4 was"), so those are
+    // matched as capitals only; lowercase is accepted when the plate is typed as one token (ab51abc).
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
         new Pattern(
             "UK Vehicle Registration (current)",
-            @"\b[A-HJ-PR-Y][A-HJ-PR-Y](?:0[1-9]|[1-7][0-9])[- ]?[A-HJ-PR-Z]{3}\b",
+            @"\b(?:(?-i:[A-HJ-PR-Y]{2}(?:0[1-9]|[1-7][0-9])[- ]?[A-HJ-PR-Z]{3})|[A-HJ-PR-Y]{2}(?:0[1-9]|[1-7][0-9])[A-HJ-PR-Z]{3})\b",
             0.3),
         new Pattern(
             "UK Vehicle Registration (prefix)",
-            @"\b[A-HJ-NPR-TV-Y]\d{1,3}[- ]?[A-HJ-PR-Y][A-HJ-PR-Z]{2}\b",
+            @"\b(?:(?-i:[A-HJ-NPR-TV-Y][0-9]{1,3}[- ]?[A-HJ-PR-Y][A-HJ-PR-Z]{2})|[A-HJ-NPR-TV-Y][0-9]{1,3}[A-HJ-PR-Y][A-HJ-PR-Z]{2})\b",
             0.2),
         new Pattern(
             "UK Vehicle Registration (suffix)",
-            @"\b[A-HJ-PR-Z]{3}[- ]?\d{1,3}[- ]?[A-HJ-NPR-TV-Y]\b",
+            @"\b(?:(?-i:[A-HJ-PR-Z]{3}[- ]?[0-9]{1,3}[- ]?[A-HJ-NPR-TV-Y])|[A-HJ-PR-Z]{3}[0-9]{1,3}[A-HJ-NPR-TV-Y])\b",
             0.15),
     ];
 
     private static readonly IReadOnlyList<string> DefaultContext =
     [
-        "vehicle", "registration", "number plate", "licence plate", "license plate", "reg", "vrn",
-        "dvla", "v5c", "logbook", "mot", "car", "insured vehicle",
+        "vehicle", "registration", "number plate", "numberplate", "licence plate", "license plate",
+        "reg", "vrn", "vrm", "dvla", "v5c", "logbook", "mot", "car",
     ];
 
     private static readonly IReadOnlyList<(string, string)> ReplacementPairs = [("-", ""), (" ", "")];

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using TasmanianDevil.Analyzer;
 using TasmanianDevil.Azure;
 using TasmanianDevil.Recognizers.Generic;
@@ -42,7 +43,7 @@ public class AzurePiiRecognizerTests
     [InlineData("URL", "URL")]
     public async Task AnalyzeAsync_ShouldMapEveryDefaultAzureCategory_ToItsCanonicalEntityType(string azureCategory, string canonical)
     {
-        var recognizer = BuildRecognizer([canonical], BuildResponse((azureCategory, 0, 4, 0.9)));
+        var recognizer = BuildRecognizer([canonical], BuildResponse("text", (azureCategory, 0, 4, 0.9)));
 
         var results = await recognizer.AnalyzeAsync("text", [canonical]);
 
@@ -62,7 +63,7 @@ public class AzurePiiRecognizerTests
     {
         var recognizer = BuildRecognizer(
             ["PERSON"],
-            BuildResponse(("CustomPerson", 0, 4, 0.9)),
+            BuildResponse("text", ("CustomPerson", 0, 4, 0.9)),
             categoryMap: new Dictionary<string, string> { ["CustomPerson"] = "PERSON" });
 
         var results = await recognizer.AnalyzeAsync("text", ["PERSON"]);
@@ -75,7 +76,7 @@ public class AzurePiiRecognizerTests
     {
         var recognizer = BuildRecognizer(
             ["PERSON"],
-            BuildResponse(("Person", 0, 4, 0.3), ("Person", 10, 4, 0.9)),
+            BuildResponse("0123456789abcdef", ("Person", 0, 4, 0.3), ("Person", 10, 4, 0.9)),
             confidenceThreshold: 0.5);
 
         var results = await recognizer.AnalyzeAsync("0123456789abcdef", ["PERSON"]);
@@ -90,7 +91,7 @@ public class AzurePiiRecognizerTests
         // Azure returns both Person and Address, but this call only requested PERSON
         var recognizer = BuildRecognizer(
             ["PERSON", "ADDRESS"],
-            BuildResponse(("Person", 0, 4, 0.9), ("Address", 5, 13, 0.9)));
+            BuildResponse("John 221B Baker St", ("Person", 0, 4, 0.9), ("Address", 5, 13, 0.9)));
 
         var results = await recognizer.AnalyzeAsync("John 221B Baker St", ["PERSON"]);
 
@@ -101,7 +102,7 @@ public class AzurePiiRecognizerTests
     [Fact]
     public async Task AnalyzeAsync_ShouldClampScore_ToTheValidRange()
     {
-        var recognizer = BuildRecognizer(["PERSON"], BuildResponse(("Person", 0, 4, 1.5)));
+        var recognizer = BuildRecognizer(["PERSON"], BuildResponse("text", ("Person", 0, 4, 1.5)));
 
         var results = await recognizer.AnalyzeAsync("text", ["PERSON"]);
 
@@ -116,7 +117,7 @@ public class AzurePiiRecognizerTests
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
 
-            BuildResponse(("Person", 0, 4, 0.9)).Should().Contain("\"confidenceScore\": 0.9");
+            BuildResponse("text", ("Person", 0, 4, 0.9)).Should().Contain("\"confidenceScore\": 0.9");
         }
         finally
         {
@@ -345,7 +346,7 @@ public class AzurePiiRecognizerTests
     [Fact]
     public void Analyze_ShouldReturnEmpty_BecauseTheRecognizerIsAsyncOnly()
     {
-        var recognizer = BuildRecognizer(["PERSON"], BuildResponse(("Person", 0, 4, 0.9)));
+        var recognizer = BuildRecognizer(["PERSON"], BuildResponse("John said hi", ("Person", 0, 4, 0.9)));
 
         recognizer.Analyze("John said hi", ["PERSON"]).Should().BeEmpty();
         recognizer.RequiresAsync.Should().BeTrue();
@@ -356,7 +357,7 @@ public class AzurePiiRecognizerTests
     {
         const string text = "email John Smith at john@example.com";
         var personStart = text.IndexOf("John Smith", StringComparison.Ordinal);
-        var azureRecognizer = BuildRecognizer(["PERSON"], BuildResponse(("Person", personStart, "John Smith".Length, 0.9)));
+        var azureRecognizer = BuildRecognizer(["PERSON"], BuildResponse(text, ("Person", personStart, "John Smith".Length, 0.9)));
 
         var engine = new AnalyzerEngine(new RecognizerRegistry([new EmailRecognizer(), azureRecognizer]), defaultScoreThreshold: 0);
 
@@ -378,7 +379,7 @@ public class AzurePiiRecognizerTests
     [InlineData(0, -4)]
     public async Task AnalyzeAsync_ShouldThrow_WhenASpanDoesNotFitTheText(int offset, int length)
     {
-        var recognizer = BuildRecognizer(["PERSON"], BuildResponse(("Person", offset, length, 0.9), ("Person", 0, 4, 0.9)));
+        var recognizer = BuildRecognizer(["PERSON"], BuildResponse("John", ("Person", offset, length, 0.9), ("Person", 0, 4, 0.9)));
 
         var act = async () => await recognizer.AnalyzeAsync("John", ["PERSON"]);
 
@@ -440,12 +441,17 @@ public class AzurePiiRecognizerTests
         return new AzurePiiRecognizer(client, options);
     }
 
-    private static string BuildResponse(params (string Category, int Offset, int Length, double Score)[] entities)
+    // builds the service's answer for the given analyzed text: like the real service, each entity
+    // carries the text at its offset (the client rejects an answer where the two disagree)
+    private static string BuildResponse(string text, params (string Category, int Offset, int Length, double Score)[] entities)
     {
-        // the score must be formatted invariantly: under a comma-decimal culture (de-DE, pl-PL, ...) a
-        // plain interpolation would emit 0,9 and the response would no longer be valid JSON
+        // the numbers must be formatted invariantly: under a comma-decimal culture (de-DE, pl-PL, ...)
+        // a plain interpolation would emit 0,9 and the response would no longer be valid JSON
         var entityJson = string.Join(",", entities.Select(e =>
-            $$"""{ "text": "x", "category": "{{e.Category}}", "offset": {{e.Offset.ToString(CultureInfo.InvariantCulture)}}, "length": {{e.Length.ToString(CultureInfo.InvariantCulture)}}, "confidenceScore": {{e.Score.ToString(CultureInfo.InvariantCulture)}} }"""));
+        {
+            var matched = AzureTextChunker.IsValidSpan(e.Offset, e.Length, text.Length) ? text.Substring(e.Offset, e.Length) : "x";
+            return $$"""{ "text": {{JsonSerializer.Serialize(matched)}}, "category": "{{e.Category}}", "offset": {{e.Offset.ToString(CultureInfo.InvariantCulture)}}, "length": {{e.Length.ToString(CultureInfo.InvariantCulture)}}, "confidenceScore": {{e.Score.ToString(CultureInfo.InvariantCulture)}} }""";
+        }));
         return $$"""{ "results": { "documents": [ { "id": "1", "entities": [ {{entityJson}} ] } ] } }""";
     }
 

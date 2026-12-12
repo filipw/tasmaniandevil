@@ -1,24 +1,38 @@
 namespace TasmanianDevil.Analyzer.Context;
 
-/// <summary>How recognizer context words are matched against the normalized surrounding tokens.</summary>
+/// <summary>How a recognizer's context words are matched against the words around a detection.</summary>
 public enum ContextMatchingMode
 {
-    /// <summary>Match a context word when it appears as a substring of a surrounding token (default).</summary>
-    Substring,
+    /// <summary>
+    /// A context word matches a surrounding word that is the same word (compared by normalized form,
+    /// so inflections match), and a context word of at least
+    /// <see cref="LemmaContextAwareEnhancer.MinCompoundContextLength"/> characters also matches inside
+    /// a longer word - <c>nummer</c> in <c>Steuernummer</c>, <c>passport</c> in <c>passportnumber</c>.
+    /// Shorter context words (<c>us</c>, <c>pan</c>, <c>ip</c>) only ever match a whole word, so they
+    /// are not found inside <c>customer</c>, <c>company</c> or <c>shipping</c>. This is the default.
+    /// </summary>
+    Compound,
 
-    /// <summary>Match a context word only when it equals a surrounding token exactly.</summary>
+    /// <summary>A context word matches only a surrounding word that is the same word.</summary>
     WholeWord,
 }
 
 /// <summary>
-/// A context-aware enhancer that boosts a result's score when normalized (stemmed) keywords near the
-/// match correspond to the recognizer's context words. It improves on plain surface-form matching by
-/// normalizing both the surrounding tokens and the recognizer context words through an
-/// <see cref="ITokenNormalizer"/>, and by filtering out stop words and punctuation. This is an offline
+/// A context-aware enhancer that boosts a result's score when one of the recognizer's context words
+/// occurs near the match. The text, the recognizer's context entries and any caller-supplied context
+/// are all split into words and normalized by the same <see cref="ITokenNormalizer"/>, so an entry
+/// written with punctuation (<c>st.-nr</c>, <c>passport#</c>) or as several words
+/// (<c>date of birth</c>) matches the same sequence of words in the text. This is an offline
 /// approximation of dictionary-lemma context matching, not a bit-exact equivalent.
 /// </summary>
 public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
 {
+    /// <summary>
+    /// The length from which a context word is also looked for inside longer words in
+    /// <see cref="ContextMatchingMode.Compound"/> mode.
+    /// </summary>
+    public const int MinCompoundContextLength = 5;
+
     private readonly double _contextSimilarityFactor;
     private readonly double _minScoreWithContextSimilarity;
     private readonly int _contextPrefixCount;
@@ -29,18 +43,37 @@ public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
     /// <summary>Initializes a new instance of the <see cref="LemmaContextAwareEnhancer"/> class.</summary>
     /// <param name="contextSimilarityFactor">Score increment applied on a context hit.</param>
     /// <param name="minScoreWithContextSimilarity">Floor a boosted score is raised to.</param>
-    /// <param name="contextPrefixCount">Number of preceding keyword tokens inspected.</param>
-    /// <param name="contextSuffixCount">Number of following keyword tokens inspected.</param>
-    /// <param name="contextMatchingMode">Substring (default) or whole-word matching.</param>
+    /// <param name="contextPrefixCount">Number of words (stop words not counted) inspected before the match.</param>
+    /// <param name="contextSuffixCount">Number of words (stop words not counted) inspected after the match.</param>
+    /// <param name="contextMatchingMode">How a context word is compared with a surrounding word.</param>
     /// <param name="normalizer">Token normalizer. Defaults to <see cref="EnglishTokenNormalizer"/>.</param>
+    /// <exception cref="ArgumentOutOfRangeException">A score is not a number between 0 and 1, or a count is negative.</exception>
     public LemmaContextAwareEnhancer(
         double contextSimilarityFactor = 0.35,
         double minScoreWithContextSimilarity = 0.4,
         int contextPrefixCount = 5,
         int contextSuffixCount = 0,
-        ContextMatchingMode contextMatchingMode = ContextMatchingMode.Substring,
+        ContextMatchingMode contextMatchingMode = ContextMatchingMode.Compound,
         ITokenNormalizer? normalizer = null)
     {
+        // "!(x >= 0 && x <= 1)" also rejects NaN, which every comparison below would silently pass
+        if (!(contextSimilarityFactor >= 0 && contextSimilarityFactor <= 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(contextSimilarityFactor), "Must be between 0 and 1.");
+        }
+
+        if (!(minScoreWithContextSimilarity >= 0 && minScoreWithContextSimilarity <= 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(minScoreWithContextSimilarity), "Must be between 0 and 1.");
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegative(contextPrefixCount);
+        ArgumentOutOfRangeException.ThrowIfNegative(contextSuffixCount);
+        if (!Enum.IsDefined(contextMatchingMode))
+        {
+            throw new ArgumentOutOfRangeException(nameof(contextMatchingMode));
+        }
+
         _contextSimilarityFactor = contextSimilarityFactor;
         _minScoreWithContextSimilarity = minScoreWithContextSimilarity;
         _contextPrefixCount = contextPrefixCount;
@@ -56,6 +89,10 @@ public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
         IReadOnlyList<EntityRecognizer> recognizers,
         IReadOnlyList<string>? externalContext = null)
     {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(rawResults);
+        ArgumentNullException.ThrowIfNull(recognizers);
+
         // the same recognizer instance may legitimately appear twice in a registry; ToDictionary
         // would throw on the duplicate Id, so build the lookup tolerantly
         var recognizerById = new Dictionary<string, EntityRecognizer>(StringComparer.Ordinal);
@@ -71,14 +108,25 @@ public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
             return rawResults;
         }
 
-        // normalized per word, the same way recognizer context entries are, so a multi-word external
-        // entry ("driving licence") lines up with a multi-word recognizer entry
-        var external = externalContext?.Select(NormalizePhrase).ToList() ?? [];
+        // caller-supplied context (a JSON key, a CSV header) is not positioned in the text: each
+        // entry is a run of words of its own that any context entry may match
+        var external = new List<Word[]>();
+        if (externalContext is not null)
+        {
+            foreach (var entry in externalContext)
+            {
+                if (entry is not null && ToWords(entry) is { Length: > 0 } words)
+                {
+                    external.Add(words);
+                }
+            }
+        }
 
         var tokens = BuildTokens(text);
 
-        // stemming a recognizer's context list is per recognizer, not per result
-        var normalizedContext = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        // splitting and stemming a recognizer's context list is per recognizer, not per result
+        var contextByRecognizer = new Dictionary<string, ContextEntry[]>(StringComparer.Ordinal);
+        var window = new List<Word>();
 
         foreach (var result in rawResults)
         {
@@ -100,16 +148,13 @@ public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
                 continue;
             }
 
-            var surrounding = ExtractSurroundingWords(tokens, result.Start, result.End);
-            surrounding.AddRange(external);
-
-            if (!normalizedContext.TryGetValue(recognizer.Id, out var contextStems))
+            if (!contextByRecognizer.TryGetValue(recognizer.Id, out var entries))
             {
-                contextStems = recognizer.Context.Select(NormalizePhrase).ToArray();
-                normalizedContext[recognizer.Id] = contextStems;
+                entries = BuildContext(recognizer.Context);
+                contextByRecognizer[recognizer.Id] = entries;
             }
 
-            var supportiveWord = FindSupportiveWord(surrounding, recognizer.Context, contextStems);
+            var supportiveWord = FindSupportiveWord(entries, text, tokens, result.Start, result.End, external, window);
             if (supportiveWord is not null)
             {
                 result.Score += _contextSimilarityFactor;
@@ -124,18 +169,45 @@ public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
         return rawResults;
     }
 
-    // normalizes each whitespace-separated part separately, so a multi-word entry lines up with the
-    // token n-grams in ExtractSurroundingWords (which are built from individually normalized tokens)
-    private string NormalizePhrase(string phrase)
+    private ContextEntry[] BuildContext(IReadOnlyList<string> context)
     {
-        if (!phrase.Contains(' ', StringComparison.Ordinal))
+        var entries = new List<ContextEntry>(context.Count);
+        foreach (var entry in context)
         {
-            return _normalizer.Normalize(phrase.Trim());
+            // an entry with no word in it ("#") can never match; it is not an error worth failing
+            // every analysis for
+            if (entry is null || ToWords(entry) is not { Length: > 0 } words)
+            {
+                continue;
+            }
+
+            entries.Add(new ContextEntry(entry, words));
+
+            // an entry written with inner capitals ("IdNr") is the words "id nr", and also the one
+            // word "idnr" that a text in another letter case consists of
+            if (words.Length > 1 && words[0].Joined is { } joined && Array.TrueForAll(words, w => ReferenceEquals(w.Joined, joined)))
+            {
+                entries.Add(new ContextEntry(entry, [ToWord(joined)]));
+            }
         }
 
-        var parts = phrase.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return string.Join(' ', parts.Select(_normalizer.Normalize));
+        return [.. entries];
     }
+
+    private Word[] ToWords(string phrase)
+    {
+        var tokens = BuildTokens(phrase);
+        var words = new Word[tokens.Count];
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            words[i] = tokens[i].Word;
+        }
+
+        return words;
+    }
+
+    private Word ToWord(string token) =>
+        new(_normalizer.Fold(token), _normalizer.Normalize(token), !_normalizer.IsStopWord(token), Joined: null);
 
     private List<Token> BuildTokens(string text)
     {
@@ -143,90 +215,220 @@ public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
         var tokens = new List<Token>(raw.Count);
         foreach (var (token, start, end) in raw)
         {
-            var isKeyword = !_normalizer.IsPunctuation(token) && !_normalizer.IsStopWord(token);
-            tokens.Add(new Token(_normalizer.Normalize(token), start, end, isKeyword));
+            tokens.Add(new Token(ToWord(token), start, end, start, end));
+        }
+
+        // words that touch ("Id" and "Nr" of "IdNr") were one written word, split at a change of
+        // letter case. Each keeps the whole as well, so that a context entry can match either the
+        // parts ("ssn" in "customerSsn") or the whole ("idnr" in "IdNr").
+        for (var first = 0; first < tokens.Count;)
+        {
+            var last = first;
+            while (last + 1 < tokens.Count && tokens[last + 1].Start == tokens[last].End)
+            {
+                last++;
+            }
+
+            if (last > first)
+            {
+                var runStart = tokens[first].Start;
+                var runEnd = tokens[last].End;
+                var joined = _normalizer.Fold(text[runStart..runEnd]);
+                for (var i = first; i <= last; i++)
+                {
+                    tokens[i] = tokens[i] with { Word = tokens[i].Word with { Joined = joined }, RunStart = runStart, RunEnd = runEnd };
+                }
+            }
+
+            first = last + 1;
         }
 
         return tokens;
     }
 
-    private List<string> ExtractSurroundingWords(List<Token> tokens, int matchStart, int matchEnd)
+    private string? FindSupportiveWord(
+        ContextEntry[] entries,
+        string text,
+        List<Token> tokens,
+        int matchStart,
+        int matchEnd,
+        List<Word[]> external,
+        List<Word> window)
     {
-        if (tokens.Count == 0)
+        // the words before the match, then (separately, so no phrase is read across the match) the
+        // words after it. Only text outside the match counts: a detection must not vouch for itself.
+        CollectBefore(text, tokens, matchStart, window);
+        if (FindIn(entries, window) is { } before)
         {
-            return [];
+            return before;
         }
 
-        // tokens are in text order, so both lookups are binary searches: with thousands of
-        // detections a linear scan per result made the whole pass quadratic
-
-        // first token whose span reaches past matchStart
-        var index = FirstIndex(tokens, 0, matchStart, static (token, value) => value < token.End);
-        if (index == tokens.Count)
+        if (_contextSuffixCount > 0)
         {
-            index = tokens.Count - 1;
-        }
-
-        // first token that starts at or after the entity's end - a multi-token entity
-        // (e.g. "123-45-6789") must not spend the suffix budget on its own tokens
-        var afterIndex = FirstIndex(tokens, index, matchEnd, static (token, value) => token.Start >= value);
-
-        var words = new HashSet<string>(StringComparer.Ordinal);
-
-        // collect up to prefixCount keyword tokens backward (the entity token counts, hence + 1)
-        CollectKeywords(tokens, index, _contextPrefixCount + 1, isBackward: true, words);
-
-        // collect up to suffixCount keyword tokens forward, starting past the entity
-        if (_contextSuffixCount > 0 && afterIndex < tokens.Count)
-        {
-            CollectKeywords(tokens, afterIndex, _contextSuffixCount, isBackward: false, words);
-        }
-
-        // multi-word context entries ("mac address", "driving licence") can never equal a single
-        // token, so also offer the adjacent token n-grams for matching
-        AddPhrases(tokens, index, afterIndex, words);
-
-        return words.ToList();
-    }
-
-    // joins runs of up to MaxPhraseTokens adjacent tokens around the entity, so a context entry
-    // spanning several words has something to match against
-    private void AddPhrases(List<Token> tokens, int index, int afterIndex, HashSet<string> sink)
-    {
-        var from = Math.Max(0, index - (_contextPrefixCount + 1));
-        var to = Math.Min(tokens.Count, afterIndex + _contextSuffixCount);
-
-        for (var i = from; i < to; i++)
-        {
-            var phrase = tokens[i].Normalized;
-            for (var n = 1; n < MaxPhraseTokens && i + n < to; n++)
+            CollectAfter(text, tokens, matchEnd, window);
+            if (FindIn(entries, window) is { } after)
             {
-                phrase = $"{phrase} {tokens[i + n].Normalized}";
-                sink.Add(phrase);
+                return after;
             }
         }
+
+        foreach (var words in external)
+        {
+            if (FindIn(entries, words) is { } found)
+            {
+                return found;
+            }
+        }
+
+        return null;
     }
 
-    private static void CollectKeywords(List<Token> tokens, int index, int count, bool isBackward, HashSet<string> sink)
+    // the last _contextPrefixCount keyword tokens that end at or before the match, with any stop
+    // words between them, in text order
+    private void CollectBefore(string text, List<Token> tokens, int matchStart, List<Word> window)
     {
-        var i = index;
-        var remaining = count;
-        while (i >= 0 && i < tokens.Count && remaining > 0)
+        window.Clear();
+        if (_contextPrefixCount == 0)
         {
-            if (tokens[i].IsKeyword)
+            return;
+        }
+
+        // first token that reaches past the start of the match; tokens are in text order, so this is
+        // a binary search - with thousands of detections a scan per result made the pass quadratic
+        var index = FirstIndex(tokens, matchStart, static (token, value) => token.End > value);
+        var remaining = _contextPrefixCount;
+
+        // a token the match begins inside of ("ssn856456789") contributes the part before the match
+        if (index < tokens.Count && tokens[index].Start < matchStart)
+        {
+            var head = ToWord(text[tokens[index].Start..matchStart]);
+            window.Add(head);
+            if (head.IsKeyword)
             {
-                sink.Add(tokens[i].Normalized);
+                remaining--;
+            }
+        }
+
+        for (var i = index - 1; i >= 0 && remaining > 0; i--)
+        {
+            // a written word that runs on into the match must not lend the match's own text
+            window.Add(tokens[i].RunEnd <= matchStart ? tokens[i].Word : tokens[i].Word with { Joined = null });
+            if (tokens[i].Word.IsKeyword)
+            {
+                remaining--;
+            }
+        }
+
+        window.Reverse();
+    }
+
+    private void CollectAfter(string text, List<Token> tokens, int matchEnd, List<Word> window)
+    {
+        window.Clear();
+
+        // first token that ends after the match
+        var index = FirstIndex(tokens, matchEnd, static (token, value) => token.End > value);
+        var remaining = _contextSuffixCount;
+
+        if (index < tokens.Count && tokens[index].Start < matchEnd)
+        {
+            var tail = ToWord(text[matchEnd..tokens[index].End]);
+            window.Add(tail);
+            if (tail.IsKeyword)
+            {
                 remaining--;
             }
 
-            i = isBackward ? i - 1 : i + 1;
+            index++;
+        }
+
+        for (var i = index; i < tokens.Count && remaining > 0; i++)
+        {
+            window.Add(tokens[i].RunStart >= matchEnd ? tokens[i].Word : tokens[i].Word with { Joined = null });
+            if (tokens[i].Word.IsKeyword)
+            {
+                remaining--;
+            }
         }
     }
 
-    // first index in [from, tokens.Count) for which the monotone predicate holds, or tokens.Count
-    private static int FirstIndex(List<Token> tokens, int from, int value, Func<Token, int, bool> predicate)
+    private string? FindIn(ContextEntry[] entries, IReadOnlyList<Word> words)
     {
-        var lo = from;
+        if (words.Count == 0)
+        {
+            return null;
+        }
+
+        foreach (var entry in entries)
+        {
+            if (Occurs(entry.Words, words))
+            {
+                return entry.Text;
+            }
+        }
+
+        return null;
+    }
+
+    // does the entry's sequence of words occur as consecutive words?
+    private bool Occurs(Word[] entry, IReadOnlyList<Word> words)
+    {
+        if (entry.Length == 1)
+        {
+            // a single stop word never anchors a match on its own ("no" from "passport no")
+            foreach (var word in words)
+            {
+                if (word.IsKeyword && SameWord(entry[0], word))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        for (var at = 0; at + entry.Length <= words.Count; at++)
+        {
+            var all = true;
+            for (var k = 0; k < entry.Length && all; k++)
+            {
+                all = SameWord(entry[k], words[at + k]);
+            }
+
+            if (all)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool SameWord(Word entry, Word word)
+    {
+        if (string.Equals(entry.Normalized, word.Normalized, StringComparison.Ordinal) ||
+            string.Equals(entry.Folded, word.Folded, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // the written word this one is a part of ("idnr" for the "Id" of "IdNr")
+        if (word.Joined is not null && string.Equals(entry.Folded, word.Joined, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // the unstemmed forms are compared here: a stem ("ident" for "identity") is both too short
+        // to be safe inside other words and not reliably a substring of the compound's own stem
+        return _contextMatchingMode == ContextMatchingMode.Compound &&
+            entry.Folded.Length >= MinCompoundContextLength &&
+            (word.Joined ?? word.Folded).Contains(entry.Folded, StringComparison.Ordinal);
+    }
+
+    // first index for which the monotone predicate holds, or tokens.Count
+    private static int FirstIndex(List<Token> tokens, int value, Func<Token, int, bool> predicate)
+    {
+        var lo = 0;
         var hi = tokens.Count;
         while (lo < hi)
         {
@@ -244,34 +446,10 @@ public sealed class LemmaContextAwareEnhancer : IContextAwareEnhancer
         return lo;
     }
 
-    private string? FindSupportiveWord(
-        IReadOnlyCollection<string> surroundingWords,
-        IReadOnlyList<string> recognizerContext,
-        string[] normalizedRecognizerContext)
-    {
-        for (var c = 0; c < recognizerContext.Count; c++)
-        {
-            var contextWord = recognizerContext[c];
-            var normalizedContext = normalizedRecognizerContext[c];
-            foreach (var word in surroundingWords)
-            {
-                var matched = _contextMatchingMode == ContextMatchingMode.WholeWord
-                    ? string.Equals(word, normalizedContext, StringComparison.Ordinal)
-                    : word.Contains(normalizedContext, StringComparison.Ordinal);
+    // Joined: the folded form of the whole written word when this is one part of it, otherwise null
+    private readonly record struct Word(string Folded, string Normalized, bool IsKeyword, string? Joined);
 
-                if (matched)
-                {
-                    return contextWord;
-                }
-            }
-        }
+    private readonly record struct Token(Word Word, int Start, int End, int RunStart, int RunEnd);
 
-        return null;
-    }
-
-    // longest multi-word context entry the built-in recognizers use is three tokens
-    // ("deutsche rentenversicherung", "bundeszentralamt fur steuern")
-    private const int MaxPhraseTokens = 4;
-
-    private readonly record struct Token(string Normalized, int Start, int End, bool IsKeyword);
+    private sealed record ContextEntry(string Text, Word[] Words);
 }

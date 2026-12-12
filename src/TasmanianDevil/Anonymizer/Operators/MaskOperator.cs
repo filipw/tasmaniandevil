@@ -4,6 +4,10 @@ namespace TasmanianDevil.Anonymizer.Operators;
 /// Masks part of a PII span with a fixed character, from the start or the end. Only
 /// <c>chars_to_mask</c> is required; <c>masking_char</c> defaults to <c>*</c> and <c>from_end</c> to
 /// <c>false</c>.
+/// <para>
+/// <c>chars_to_mask</c> may be any integer type (or a JSON number) and <c>masking_char</c> a
+/// <see cref="char"/> or a one-character string, so a configuration read from JSON works as written.
+/// </para>
 /// </summary>
 public sealed class MaskOperator : IOperator
 {
@@ -16,51 +20,65 @@ public sealed class MaskOperator : IOperator
     /// <inheritdoc />
     public string Operate(string text, IReadOnlyDictionary<string, object> parameters)
     {
-        var maskingChar = OperatorParams.Get<string>(parameters, OperatorParams.MaskingChar, "*")!;
-        var charsToMask = GetCharsToMask(parameters);
-        var fromEnd = OperatorParams.Get<bool>(parameters, OperatorParams.FromEnd);
-
-        var effective = Math.Min(text.Length, charsToMask > 0 ? charsToMask : 0);
+        var (maskingChar, charsToMask, fromEnd) = Read(parameters);
+        var effective = Math.Min(text.Length, charsToMask);
 
         if (!fromEnd)
         {
             // never cut between the halves of a surrogate pair - that would emit a lone surrogate
             var cut = SnapForward(text, effective);
-            return string.Concat(Enumerable.Repeat(maskingChar, cut)) + text[cut..];
+            return string.Concat(new string(maskingChar, cut), text.AsSpan(cut));
         }
 
         var fromIndex = SnapBack(text, text.Length - effective);
-        return text[..fromIndex] + string.Concat(Enumerable.Repeat(maskingChar, text.Length - fromIndex));
+        return string.Concat(text.AsSpan(0, fromIndex), new string(maskingChar, text.Length - fromIndex));
     }
 
     /// <inheritdoc />
     public void Validate(IReadOnlyDictionary<string, object> parameters)
     {
-        if (parameters.TryGetValue(OperatorParams.MaskingChar, out var maskingChar) &&
-            (maskingChar is not string { Length: 1 }))
+        ArgumentNullException.ThrowIfNull(parameters);
+        OperatorParams.RejectUnknownKeys(
+            parameters, Name, OperatorParams.MaskingChar, OperatorParams.CharsToMask, OperatorParams.FromEnd);
+        Read(parameters);
+    }
+
+    // one reader for Validate and Operate, so Operate can never run on settings Validate would reject
+    private static (char MaskingChar, int CharsToMask, bool FromEnd) Read(IReadOnlyDictionary<string, object> parameters)
+    {
+        var maskingChar = '*';
+        if (parameters.TryGetValue(OperatorParams.MaskingChar, out var rawChar))
         {
-            throw new ArgumentException($"Invalid input, '{OperatorParams.MaskingChar}' must be a single-character string.");
+            maskingChar = OperatorParams.Unwrap(rawChar) switch
+            {
+                char c => c,
+                string { Length: 1 } s => s[0],
+                _ => throw new ArgumentException($"Invalid parameter: '{OperatorParams.MaskingChar}' must be a single character."),
+            };
+
+            // half of a surrogate pair would make every masked value invalid UTF-16
+            if (char.IsSurrogate(maskingChar))
+            {
+                throw new ArgumentException($"Invalid parameter: '{OperatorParams.MaskingChar}' must not be a surrogate.");
+            }
         }
 
-        if (!parameters.ContainsKey(OperatorParams.CharsToMask) || parameters[OperatorParams.CharsToMask] is not int charsToMask)
+        if (!OperatorParams.TryGetInteger(parameters, OperatorParams.CharsToMask, out var charsToMask))
         {
-            throw new ArgumentException($"Invalid parameter: '{OperatorParams.CharsToMask}' must be an integer.");
+            throw new ArgumentException($"Invalid parameter: '{OperatorParams.CharsToMask}' is required.");
         }
 
         // a non-positive count would mask nothing and silently return the PII in the clear
         if (charsToMask <= 0)
         {
-            throw new ArgumentException($"Invalid input, '{OperatorParams.CharsToMask}' must be greater than zero.");
+            throw new ArgumentException($"Invalid parameter: '{OperatorParams.CharsToMask}' must be greater than zero.");
         }
 
-        if (parameters.TryGetValue(OperatorParams.FromEnd, out var fromEnd) && fromEnd is not bool)
-        {
-            throw new ArgumentException($"Invalid parameter: '{OperatorParams.FromEnd}' must be a boolean.");
-        }
+        var fromEnd = OperatorParams.Get<bool>(parameters, OperatorParams.FromEnd);
+
+        // a count beyond any string length means "all of it"
+        return (maskingChar, (int)Math.Min(charsToMask, int.MaxValue), fromEnd);
     }
-
-    private static int GetCharsToMask(IReadOnlyDictionary<string, object> parameters) =>
-        parameters.TryGetValue(OperatorParams.CharsToMask, out var value) && value is int i ? i : 0;
 
     // moves the boundary right off a low surrogate, so a masked prefix never ends mid-character
     private static int SnapForward(string text, int index) =>

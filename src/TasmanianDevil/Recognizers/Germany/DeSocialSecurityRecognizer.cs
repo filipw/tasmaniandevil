@@ -4,8 +4,15 @@ namespace TasmanianDevil.Recognizers.Germany;
 
 /// <summary>
 /// Recognizes the German Rentenversicherungsnummer (12-character pension insurance id) using regex
-/// plus the digit-cross-sum check digit and birth date structural validation.
+/// plus the digit-cross-sum check digit and birth date structural validation. The number is written
+/// as one token (<c>15070649C103</c>) or in the groups printed on the Sozialversicherungsausweis
+/// (<c>15 070649 C 103</c>).
 /// </summary>
+/// <remarks>
+/// A match is promoted to full confidence when the check digit is right. Unlike a bare run of digits
+/// the shape is distinctive in itself - eight digits holding a valid day and month, a letter, three
+/// digits - and of the tokens that have it only about one in 130 also carries the right check digit.
+/// </remarks>
 public sealed class DeSocialSecurityRecognizer : PatternRecognizer
 {
     private const int NumberLength = 12;
@@ -14,18 +21,19 @@ public sealed class DeSocialSecurityRecognizer : PatternRecognizer
 
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
+        // one pattern only: the validator rejects every candidate whose day or month is out of
+        // range, so a looser shape could never add a result
         new Pattern(
-            "Rentenversicherungsnummer (strict)",
-            @"\b[0-9]{2}(0[1-9]|[12][0-9]|3[01]|5[1-9]|[67][0-9]|8[01])(0[1-9]|1[0-2])[0-9]{2}[A-Z][0-9]{3}\b",
+            "Rentenversicherungsnummer",
+            @"\b[0-9]{2} ?(?:0[1-9]|[12][0-9]|3[01]|5[1-9]|[67][0-9]|8[01])(?:0[1-9]|1[0-2])[0-9]{2} ?[A-Z] ?[0-9]{3}\b",
             0.5),
-        new Pattern("Rentenversicherungsnummer (relaxed)", @"\b[0-9]{8}[A-Z][0-9]{3}\b", 0.3),
     ];
 
     private static readonly IReadOnlyList<string> DefaultContext =
     [
-        "rentenversicherungsnummer", "sozialversicherungsnummer", "versicherungsnummer", "rvnr",
-        "svnr", "sv-nummer", "rente", "rentenversicherung", "deutsche rentenversicherung", "drv",
-        "sozialversicherung", "sozialversicherungsausweis", "rentenausweis",
+        "versicherungsnummer", "versicherungsnr", "rvnr", "rv-nummer", "rv-nr", "svnr", "sv-nummer",
+        "sv-nr", "rentenversicherung", "sozialversicherung", "rentenausweis", "drv",
+        "social security number", "pension insurance number",
     ];
 
     private static readonly int[] Weights = [2, 1, 2, 5, 7, 1, 2, 1, 2, 1, 2, 1];
@@ -39,10 +47,10 @@ public sealed class DeSocialSecurityRecognizer : PatternRecognizer
     }
 
     /// <summary>
-    /// Validates the structure, the birth date fields and the check digit. Total: any input that is
-    /// not eight ASCII digits, an ASCII letter and three ASCII digits yields <c>false</c> rather than
-    /// an exception - including digits from other scripts, which <c>\d</c> and
-    /// <see cref="char.IsDigit(char)"/> would accept.
+    /// Validates the structure, the birth date fields and the check digit; spaces between the groups
+    /// are ignored. Total: any input that is not eight ASCII digits, an ASCII letter and three ASCII
+    /// digits yields <c>false</c> rather than an exception - including digits from other scripts,
+    /// which <c>\d</c> and <see cref="char.IsDigit(char)"/> would accept.
     /// </summary>
     /// <param name="patternText">The matched text.</param>
     public override bool? ValidateResult(string patternText)
@@ -52,7 +60,7 @@ public sealed class DeSocialSecurityRecognizer : PatternRecognizer
             return false;
         }
 
-        var text = patternText.Trim().ToUpperInvariant();
+        var text = patternText.Replace(" ", "", StringComparison.Ordinal).ToUpperInvariant();
         if (!HasValidStructure(text))
         {
             return false;

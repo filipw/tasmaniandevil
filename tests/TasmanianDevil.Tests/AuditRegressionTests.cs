@@ -70,8 +70,16 @@ public class AuditRegressionTests
         {
             CultureInfo.CurrentCulture = new CultureInfo(culture);
 
-            // U+0131 is equivalent to 'I' only under Turkish-style case folding
-            new Regex("^[a-zA-Z]$", PatternRecognizer.DefaultRegexOptions).IsMatch("ı").Should().BeFalse();
+            // under Turkish-style case folding 'i' and 'I' are not each other's case, so a
+            // culture-sensitive match would lose the lowercase IBAN and the upper-case deny-list hit
+            using var engine = new PiiEngine(extraRecognizers:
+            [
+                new PatternRecognizer("CITY", denyList: ["istanbul"]),
+            ]);
+
+            var results = engine.Analyze("iban: gb82 west 1234 5698 7654 32, office ISTANBUL, mail INFO@EXAMPLE.COM");
+
+            results.Select(r => r.EntityType).Should().Contain([PiiEntities.IbanCode, "CITY", PiiEntities.EmailAddress]);
         }
         finally
         {
@@ -304,9 +312,9 @@ public class AuditRegressionTests
         var recognizer = new EmailRecognizer();
         using var engine = new PiiEngine(new PiiOptions(), extraRecognizers: [recognizer, recognizer]);
 
-        var act = () => engine.Analyze("a@b.com");
+        var results = engine.Analyze("a@b.com");
 
-        act.Should().NotThrow();
+        results.Should().ContainSingle().Which.EntityType.Should().Be(PiiEntities.EmailAddress);
     }
 
     // the dictionary overload substituted an empty detection list for a missing key, returning that
@@ -320,7 +328,8 @@ public class AuditRegressionTests
 
         var act = () => new BatchAnonymizerEngine().Anonymize(texts, detections);
 
-        act.Should().Throw<ArgumentException>().WithMessage("*no entry for key 'b'*");
+        // the record is named by position: a key can itself be personal data
+        act.Should().Throw<ArgumentException>().WithMessage("*Entry 1 of texts*no detection list*");
     }
 
     // 'A-Z]{2}' was missing its opening bracket, matching the literal text "A-Z]]12345"
@@ -405,29 +414,37 @@ public class AuditRegressionTests
         falsePositives.Should().Be(0);
     }
 
-    // a Regex could be returned paired with options it was not compiled with
+    // a Regex could be returned paired with options it was not compiled with. The race was on a
+    // pattern's first use, so every round starts a fresh pattern and releases all threads at once.
     [Fact]
-    public async Task PatternGetCompiled_ShouldBeSafeUnderConcurrentAccess()
+    public void PatternGetCompiled_ShouldBeSafeUnderConcurrentFirstUse()
     {
-        var pattern = new Pattern("t", @"\d{4}", 1.0);
+        RegexOptions[] variants = [RegexOptions.None, RegexOptions.IgnoreCase, RegexOptions.Multiline, RegexOptions.Singleline];
         var mismatches = 0;
 
-        await Task.WhenAll(
-            Task.Run(() => Probe(RegexOptions.None)),
-            Task.Run(() => Probe(RegexOptions.IgnoreCase)));
+        for (var round = 0; round < 300; round++)
+        {
+            var pattern = new Pattern("t", @"\d{4}", 1.0);
+            using var barrier = new Barrier(variants.Length * 2);
+            var threads = Enumerable.Range(0, variants.Length * 2).Select(i => new Thread(() =>
+            {
+                var options = variants[i % variants.Length];
+                barrier.SignalAndWait();
+                for (var k = 0; k < 20; k++)
+                {
+                    var regex = pattern.GetCompiled(options, TimeSpan.FromSeconds(1 + (k % 2)));
+                    if (regex.Options != options || regex.MatchTimeout != TimeSpan.FromSeconds(1 + (k % 2)))
+                    {
+                        Interlocked.Increment(ref mismatches);
+                    }
+                }
+            })).ToList();
+
+            threads.ForEach(t => t.Start());
+            threads.ForEach(t => t.Join());
+        }
 
         mismatches.Should().Be(0);
-
-        void Probe(RegexOptions options)
-        {
-            for (var i = 0; i < 50_000; i++)
-            {
-                if (pattern.GetCompiled(options, TimeSpan.FromSeconds(1)).Options != options)
-                {
-                    Interlocked.Increment(ref mismatches);
-                }
-            }
-        }
     }
 
     [Fact]
@@ -486,11 +503,16 @@ public class AuditRegressionTests
     {
         var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
         var raw = System.Buffers.Text.Base64Url.DecodeFromChars(AesCipher.Encrypt(key, "alice@x.com"));
-        raw[0] = 0x02;
+
+        // 0x01 is the older format the reader still accepts, so the marker passes the format check
+        // and only the associated data, which carries the version the token was sealed with, can
+        // reject it
+        raw[0].Should().Be(0x02);
+        raw[0] = 0x01;
 
         var act = () => AesCipher.Decrypt(key, System.Buffers.Text.Base64Url.EncodeToString(raw));
 
-        act.Should().Throw<System.Security.Cryptography.CryptographicException>(
+        act.Should().ThrowExactly<System.Security.Cryptography.AuthenticationTagMismatchException>(
             "the version byte is bound in as associated data");
     }
 

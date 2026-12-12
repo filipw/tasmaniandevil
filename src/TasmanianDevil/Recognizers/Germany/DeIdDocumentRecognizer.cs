@@ -50,17 +50,16 @@ public sealed class DeIdDocumentRecognizer : PatternRecognizer
 
     private static readonly IReadOnlyList<string> DefaultContext =
     [
-        // Personalausweis
-        "personalausweis", "ausweis", "personalausweisnummer", "ausweisnummer", "ausweisdokument",
-        "npa", "neuer personalausweis", "personalausweisgesetz", "pauwsg", "bundespersonalausweis",
-        "identity card", "national id",
+        // Personalausweis. "ausweis" is also found inside its compounds (Personalausweisnummer);
+        // "nPA" is listed as it is written too, because a capital inside a word starts a new word
+        "ausweis", "nPA", "npa", "identity card", "id card", "national id",
 
-        // Reisepass
-        "reisepass", "pass", "passnummer", "reisepassnummer", "passport", "passport number",
-        "pass nr", "bundesrepublik deutschland", "mrz",
+        // Reisepass. "pass" is short, so it only matches as a word of its own (Pass-Nr.) and never
+        // inside "password"; its compounds are listed
+        "pass", "reisepass", "reisepassnummer", "reisepassnr", "passnummer", "passnr", "passport",
 
         // shared
-        "dokumentennummer", "seriennummer",
+        "dokumentennummer", "dokumentennr", "seriennummer", "mrz",
     ];
 
     /// <summary>Initializes a new instance of the <see cref="DeIdDocumentRecognizer"/> class.</summary>

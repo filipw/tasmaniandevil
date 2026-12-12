@@ -20,6 +20,9 @@ public abstract class EntityRecognizer
     private static int _idCounter;
 
     /// <summary>Initializes a new instance of the <see cref="EntityRecognizer"/> class.</summary>
+    /// <exception cref="ArgumentException">
+    /// No entity type is given, an entity type or context word is null or empty, or the language is empty.
+    /// </exception>
     protected EntityRecognizer(
         IReadOnlyList<string> supportedEntities,
         string? name = null,
@@ -27,6 +30,18 @@ public abstract class EntityRecognizer
         IReadOnlyList<string>? context = null,
         string? countryCode = null)
     {
+        ArgumentNullException.ThrowIfNull(supportedEntities);
+        if (supportedEntities.Count == 0 || supportedEntities.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("A recognizer needs at least one entity type, and none may be empty.", nameof(supportedEntities));
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(supportedLanguage);
+        if (context is not null && context.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("A context word must not be null or empty.", nameof(context));
+        }
+
         SupportedEntities = supportedEntities;
         SupportedLanguage = supportedLanguage;
         Name = name ?? GetType().Name;

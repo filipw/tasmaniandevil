@@ -10,6 +10,21 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 
+  <!-- GitHub Actions: deterministic source paths, so the published binaries and symbols do not
+       depend on where the runner checked the repository out. -->
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <!-- NuGet audit (NU1901-NU1904) reports advisories published after a commit was made, so with
+       warnings as errors a new advisory would break the build of an unchanged commit. Outside CI
+       the audit findings therefore stay warnings: visible, but a local build or bisect still works.
+       On CI they remain errors, so a vulnerable dependency fails the pull request and can never be
+       packed by the release workflow. -->
+  <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' != 'true'">
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+  </PropertyGroup>
+
   <PropertyGroup>
     <Authors>Filip W</Authors>
     <Product>TasmanianDevil</Product>
@@ -20,17 +35,25 @@
     <RepositoryType>git</RepositoryType>
     <PackageTags>pii;redaction;anonymization;privacy;gdpr;ner;dotnet</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>Changes and migration notes: https://github.com/filipw/tasmaniandevil/blob/main/CHANGELOG.md</PackageReleaseNotes>
   </PropertyGroup>
 
+  <!-- every package ships the readme and the third-party notices (the core package is a port of
+       Microsoft Presidio, and the add-ons are distributed on top of it) -->
   <ItemGroup Condition="'$(IsPackable)' != 'false'">
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)THIRD_PARTY_NOTICES.txt" Pack="true" PackagePath="/" />
   </ItemGroup>
 
+  <!-- VersionPrefix is the source of truth for the version of all four packages. A release is cut
+       by pushing the tag v<VersionPrefix> (optionally v<VersionPrefix>-<suffix> for a prerelease);
+       the release workflow refuses to publish when the tag and this value disagree. -->
   <PropertyGroup>
     <VersionPrefix>0.4.0</VersionPrefix>
     <VersionSuffix></VersionSuffix>
   </PropertyGroup>
 
+  <!-- Source Link is part of the .NET SDK (8 and later); no package reference is needed -->
   <PropertyGroup>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>

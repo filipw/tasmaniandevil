@@ -3,20 +3,30 @@ using TasmanianDevil.Analyzer;
 namespace TasmanianDevil.Recognizers.Spain;
 
 /// <summary>
-/// Recognizes the Spanish NIE (foreigner identity number) using regex plus the mod-23 control letter,
-/// where the leading X/Y/Z is mapped to 0/1/2.
+/// Recognizes the Spanish NIE (foreigner identity number) - <c>X</c>, <c>Y</c> or <c>Z</c>, seven
+/// digits and a control letter - using regex plus the mod-23 control letter, where the leading
+/// X/Y/Z counts as 0/1/2.
 /// </summary>
+/// <remarks>
+/// The number is written as one token (<c>X1234567L</c>) or with hyphens (<c>X-1234567-L</c>), in any
+/// case; with spaces between the parts (<c>X 1234567 L</c>) it must be in capitals, because "y" is
+/// the Spanish word for "and". A candidate whose control letter is wrong is dropped; one whose letter
+/// is right is promoted to full confidence.
+/// </remarks>
 public sealed class EsNieRecognizer : PatternRecognizer
 {
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
-        new Pattern("NIE", @"\b[X-Z]?[0-9]?[0-9]{7}[-]?[A-Z]\b", 0.5),
+        new Pattern(
+            "NIE",
+            @"\b(?:[XYZ]-?(?:[0-9]{7}|[0-9]\.[0-9]{3}\.[0-9]{3})-?[A-Z]|(?-i:[XYZ][ -]?(?:[0-9]{7}|[0-9]\.[0-9]{3}\.[0-9]{3})[ -]?[A-Z]))\b",
+            0.5),
     ];
 
     private static readonly IReadOnlyList<string> DefaultContext =
-        ["número de identificación de extranjero", "NIE"];
-
-    private static readonly IReadOnlyList<(string, string)> ReplacementPairs = [("-", ""), (" ", "")];
+    [
+        "número de identidad de extranjero", "número de identificación de extranjero", "NIE",
+    ];
 
     /// <summary>Initializes a new instance of the <see cref="EsNieRecognizer"/> class.</summary>
     public EsNieRecognizer(string supportedEntity = "ES_NIE", string supportedLanguage = "en")
@@ -24,30 +34,13 @@ public sealed class EsNieRecognizer : PatternRecognizer
     {
     }
 
-    /// <inheritdoc />
-    public override bool? ValidateResult(string patternText)
-    {
-        var text = SanitizeValue(patternText, ReplacementPairs).ToUpperInvariant();
-        if (text.Length is < 8 or > 9)
-        {
-            return false;
-        }
-
-        var first = text[0];
-        if (first is not ('X' or 'Y' or 'Z') || !char.IsLetter(text[^1]))
-        {
-            return false;
-        }
-
-        var body = text[1..^1];
-        if (!body.All(char.IsDigit))
-        {
-            return false;
-        }
-
-        // map the leading X/Y/Z to 0/1/2 and prepend it to the numeric body
-        var prefixDigit = "XYZ".IndexOf(first);
-        var number = long.Parse(prefixDigit + body, System.Globalization.CultureInfo.InvariantCulture);
-        return text[^1] == EsNifRecognizer.ControlLetters[(int)(number % 23)];
-    }
+    /// <summary>
+    /// Returns <c>true</c> when <paramref name="patternText"/> is X, Y or Z, seven ASCII digits and
+    /// the right control letter - optionally separated by dots, spaces or hyphens - and <c>false</c>
+    /// for everything else. Never throws.
+    /// </summary>
+    /// <param name="patternText">The matched text.</param>
+    public override bool? ValidateResult(string patternText) =>
+        EsNifRecognizer.TryReadNumber(patternText, prefixed: true, out var number, out var letter) &&
+        letter == EsNifRecognizer.ControlLetters[number % EsNifRecognizer.ControlLetters.Length];
 }

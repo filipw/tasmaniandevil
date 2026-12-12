@@ -10,13 +10,18 @@ public sealed class ItIdentityCardRecognizer : PatternRecognizer
 {
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
-        new Pattern("Paper-based Identity Card (very weak)", @"(?i)\b[A-Z]{2}\s?\d{7}\b", 0.01),
-        new Pattern("Electronic Identity Card (CIE) 2.0 (very weak)", @"(?i)\b\d{7}[A-Z]{2}\b", 0.01),
-        new Pattern("Electronic Identity Card (CIE) 3.0 (very weak)", @"(?i)\b[A-Z]{2}\d{5}[A-Z]{2}\b", 0.01),
+        // written with a space the letters must be capitals: "di 1234567" is two words of a sentence
+        new Pattern("Paper-based Identity Card (very weak)", @"\b(?:[A-Z]{2}|(?-i:[A-Z]{2}) )[0-9]{7}\b", 0.01),
+        new Pattern("Electronic Identity Card (CIE) 2.0 (very weak)", @"\b[0-9]{7}[A-Z]{2}\b", 0.01),
+        new Pattern("Electronic Identity Card (CIE) 3.0 (very weak)", @"\b[A-Z]{2}[0-9]{5}[A-Z]{2}\b", 0.01),
     ];
 
+    // "identità" also finds "carta d'identità" and "documento d'identità". The bare words "carta",
+    // "documento" and "elettronica" are left out: "fattura elettronica n. AB1234567" is an invoice
     private static readonly IReadOnlyList<string> DefaultContext =
-        ["carta", "identità", "elettronica", "cie", "documento", "riconoscimento", "espatrio"];
+    [
+        "identità", "cie", "documento di riconoscimento", "espatrio", "identity card", "id card",
+    ];
 
     /// <summary>Initializes a new instance of the <see cref="ItIdentityCardRecognizer"/> class.</summary>
     public ItIdentityCardRecognizer(string supportedEntity = "IT_IDENTITY_CARD", string supportedLanguage = "en")

@@ -9,19 +9,31 @@ namespace TasmanianDevil.Recognizers.Germany;
 /// checksum mismatch abstains (keeps the pattern score) rather than dropping the match; set
 /// <c>strictChecksum</c> to drop on mismatch.
 /// </summary>
+/// <remarks>
+/// Written as one token the number is matched in any case (<c>DE123456788</c>, <c>de123456788</c>).
+/// Written in groups (<c>DE 123 456 788</c>) the prefix must be in capitals: "de" is an ordinary word
+/// in Spanish, French, Dutch and Portuguese, and "de 612 345 678" is a phone number. The grouped
+/// form scores below the default threshold unless its check digit is right or a context word is
+/// near.
+/// </remarks>
 public sealed partial class DeVatIdRecognizer : PatternRecognizer
 {
     private static readonly IReadOnlyList<Pattern> DefaultPatterns =
     [
-        new Pattern("USt-IdNr. (DE + 9 digits)", @"\bDE\d{9}\b", 0.5),
-        new Pattern("USt-IdNr. (with separators)", @"\bDE[\s.\-]?\d{3}[\s.\-]?\d{3}[\s.\-]?\d{3}\b", 0.4),
+        new Pattern("USt-IdNr. (DE + 9 digits)", @"\bDE[0-9]{9}\b", 0.5),
+        new Pattern(
+            "USt-IdNr. (with separators)",
+            @"\b(?-i:DE)[ .-]?[0-9]{3}[ .-]?[0-9]{3}[ .-]?[0-9]{3}\b",
+            0.3),
     ];
 
     private static readonly IReadOnlyList<string> DefaultContext =
     [
-        "umsatzsteuer-identifikationsnummer", "umsatzsteueridentifikationsnummer", "ust-idnr",
-        "ust-id", "ustidnr", "umsatzsteuer-id", "mehrwertsteuer", "vat", "vat-id", "vat id",
-        "steueridentifikation", "bzst", "bundeszentralamt für steuern", "finanzamt", "invoice", "rechnung",
+        // "ust-id" also finds "USt-IdNr." and "UStIdNr": a capital inside a word starts a new word,
+        // so those are read as "USt Id Nr"
+        "umsatzsteuer-identifikationsnummer", "umsatzsteueridentifikationsnummer",
+        "ust-identifikationsnummer", "ust-id", "ust-idnr", "ustid", "ustidnr", "umsatzsteuer-id",
+        "mehrwertsteuer", "mwst", "vat", "bzst", "bundeszentralamt für steuern", "finanzamt",
     ];
 
     private readonly bool _strictChecksum;
@@ -39,14 +51,20 @@ public sealed partial class DeVatIdRecognizer : PatternRecognizer
     /// <inheritdoc />
     public override bool? ValidateResult(string patternText)
     {
+        if (string.IsNullOrEmpty(patternText))
+        {
+            return false;
+        }
+
         var normalized = SeparatorRegex().Replace(patternText.ToUpperInvariant(), "");
         if (normalized.Length != 11 || !normalized.StartsWith("DE", StringComparison.Ordinal))
         {
             return false;
         }
 
+        // ASCII digits only: the arithmetic below is on character codes
         var digits = normalized[2..];
-        if (!digits.All(char.IsDigit))
+        if (!digits.All(char.IsAsciiDigit))
         {
             return false;
         }

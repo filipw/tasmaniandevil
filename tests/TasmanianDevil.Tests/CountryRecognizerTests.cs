@@ -17,11 +17,14 @@ public class CountryRecognizerTests
 
     // --- US ---
 
+    // a one-digit checksum passes for one number in ten, so a pass no longer promotes these three to
+    // full confidence (review finding GEN-9): the match keeps its pattern score and needs context.
+    // A failing checksum still drops it.
     [Fact]
     public void ShouldValidateAbaRouting_WhenChecksumValid()
     {
         var r = new AbaRoutingRecognizer();
-        r.Analyze("122105155", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("122105155", All).Should().ContainSingle().Which.Score.Should().Be(0.05);
         r.Analyze("122105156", All).Should().BeEmpty();
     }
 
@@ -29,7 +32,7 @@ public class CountryRecognizerTests
     public void ShouldValidateNpi_WhenLuhnValid()
     {
         var r = new UsNpiRecognizer();
-        r.Analyze("1234567893", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("1234567893", All).Should().ContainSingle().Which.Score.Should().Be(0.1);
         r.Analyze("1234567890", All).Should().BeEmpty();
         r.Analyze("1111111111", All).Should().BeEmpty(); // degenerate body invalidated
     }
@@ -38,7 +41,7 @@ public class CountryRecognizerTests
     public void ShouldValidateMedicalLicense_WhenDeaChecksumValid()
     {
         var r = new MedicalLicenseRecognizer();
-        r.Analyze("AB1234563", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("AB1234563", All).Should().ContainSingle().Which.Score.Should().Be(0.35);
         r.Analyze("AB1234560", All).Should().BeEmpty();
     }
 
@@ -47,8 +50,10 @@ public class CountryRecognizerTests
     [Fact]
     public void ShouldValidateNhs_WhenMod11Valid()
     {
+        // a passing mod-11 digit abstains rather than promoting: one ten-digit number in eleven
+        // passes it, so the match keeps its below-threshold score and needs context
         var r = new UkNhsRecognizer();
-        r.Analyze("943 476 5919", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("943 476 5919", All).Should().ContainSingle().Which.Score.Should().BeLessThan(0.4);
         r.Analyze("943 476 5918", All).Should().BeEmpty();
     }
 
@@ -85,8 +90,9 @@ public class CountryRecognizerTests
     [Fact]
     public void ShouldValidateTaxId_WhenMod1110Valid()
     {
+        // a passing check digit abstains rather than promoting; a failing one drops the match
         var r = new DeTaxIdRecognizer();
-        r.Analyze("86095742719", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("86095742719", All).Should().ContainSingle().Which.Score.Should().BeLessThan(0.4);
         r.Analyze("86095742711", All).Should().BeEmpty();
     }
 
@@ -165,8 +171,9 @@ public class CountryRecognizerTests
     [Fact]
     public void ShouldValidateAadhaar_WhenVerhoeffValid()
     {
+        // a passing Verhoeff digit abstains rather than promoting; a failing one drops the match
         var r = new InAadhaarRecognizer();
-        r.Analyze("234123412346", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("234123412346", All).Should().ContainSingle().Which.Score.Should().BeLessThan(0.4);
         r.Analyze("234123412347", All).Should().BeEmpty();
         r.Analyze("200000000002", All).Should().BeEmpty(); // palindrome rejected
     }
@@ -176,7 +183,7 @@ public class CountryRecognizerTests
     {
         var r = new InGstinRecognizer();
         r.Analyze("27AAPFU0939F1ZV", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
-        r.Analyze("99AAPFU0939F1ZV", All).Should().BeEmpty(); // state code out of range
+        r.Analyze("39AAPFU0939F1ZV", All).Should().BeEmpty(); // state code out of range
     }
 
     [Fact]
@@ -210,8 +217,9 @@ public class CountryRecognizerTests
     [Fact]
     public void ShouldValidateVatCode_WhenChecksumValid()
     {
+        // a passing Luhn digit abstains rather than promoting; a failing one drops the match
         var r = new ItVatCodeRecognizer();
-        r.Analyze("07643520567", All).Should().ContainSingle().Which.Score.Should().Be(EntityRecognizer.MaxScore);
+        r.Analyze("07643520567", All).Should().ContainSingle().Which.Score.Should().BeLessThan(0.4);
         r.Analyze("07643520568", All).Should().BeEmpty();
     }
 

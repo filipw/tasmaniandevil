@@ -13,7 +13,12 @@ public enum AzurePiiDomain
 /// <summary>Configures both <see cref="AzurePiiClient"/> (transport) and <see cref="AzurePiiRecognizer"/> (recognizer behavior).</summary>
 public sealed class AzurePiiOptions
 {
-    /// <summary>The Azure AI Language resource endpoint, e.g. <c>https://my-resource.cognitiveservices.azure.com</c>.</summary>
+    /// <summary>
+    /// The Azure AI Language resource endpoint, e.g. <c>https://my-resource.cognitiveservices.azure.com</c>.
+    /// Must be an absolute <c>https://</c> URL: the credential and the text to analyze travel in every
+    /// request. Plain <c>http://</c> is accepted only for a loopback address (<c>localhost</c>,
+    /// <c>127.0.0.1</c>, <c>[::1]</c>), for a local emulator or proxy.
+    /// </summary>
     public required string Endpoint { get; init; }
 
     /// <summary>
@@ -68,14 +73,16 @@ public sealed class AzurePiiOptions
     /// <summary>
     /// Minimum <c>confidenceScore</c> (applied client-side, after the response is received) for a
     /// returned entity to be kept. When null, every entity Azure returns is kept (subject to the
-    /// analyzer's own overall score threshold downstream).
+    /// analyzer's own overall score threshold downstream). Must be between 0 and 1.
     /// </summary>
     public double? ConfidenceThreshold { get; init; }
 
     /// <summary>
-    /// When <c>true</c> (default), tells Azure not to log the submitted text. A PII detector should not
-    /// let the request text be retained server-side, so this defaults to <c>true</c> rather than the
-    /// service default.
+    /// When <c>true</c> (default), tells Azure not to log the submitted text for troubleshooting. This
+    /// is also what the service does for the PII task when the parameter is left out (unlike most other
+    /// Language tasks, which keep the input for 48 hours unless opted out); the value is always sent
+    /// explicitly, so the behaviour does not depend on that default. Set to <c>false</c> only to allow
+    /// the service to retain the request text.
     /// </summary>
     public bool LoggingOptOut { get; init; } = true;
 
@@ -174,7 +181,9 @@ public sealed class AzurePiiOptions
     /// and every retry included - enforced via a linked cancellation token independent of the caller's
     /// token. Defaults to 10 seconds. When it elapses the recognizer throws a
     /// <see cref="TimeoutException"/> (not an <see cref="OperationCanceledException"/>, which hosts
-    /// commonly treat as a benign client abort), unless <see cref="FailOpen"/> is enabled.
+    /// commonly treat as a benign client abort), unless <see cref="FailOpen"/> is enabled. Must be
+    /// positive and no longer than <see cref="int.MaxValue"/> milliseconds, or
+    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> for no timeout of its own.
     /// </summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(10);
 
@@ -184,4 +193,112 @@ public sealed class AzurePiiOptions
     /// dependency here. Not invoked for failures that propagate.
     /// </summary>
     public Action<Exception>? OnError { get; init; }
+
+    /// <summary>
+    /// Optional callback invoked by <see cref="AzurePiiRecognizer"/> once for every warning the service
+    /// attached to an answer that was nevertheless accepted (see <see cref="AzurePiiWarning"/>), e.g.
+    /// <c>LongWordsInDocument</c>. Use for logging/telemetry; without it such warnings go unnoticed on
+    /// the recognizer path. Warnings that mean the text was not analyzed in full are never reported
+    /// here: they throw an <see cref="AzurePiiException"/>.
+    /// </summary>
+    public Action<AzurePiiWarning>? OnWarning { get; init; }
+
+    /// <summary>What <see cref="AzurePiiClient"/> needs to be valid before it can send anything.</summary>
+    internal static void ValidateForClient(AzurePiiOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (string.IsNullOrWhiteSpace(options.Endpoint))
+        {
+            throw new ArgumentException("AzurePiiOptions.Endpoint is required.", nameof(options));
+        }
+
+        // the key (or bearer token) and the raw text are in every request: never send them in clear
+        // over a network. Loopback stays allowed so a local emulator or proxy can be used
+        if (!Uri.TryCreate(options.Endpoint, UriKind.Absolute, out var endpoint)
+            || !(endpoint.Scheme == Uri.UriSchemeHttps || (endpoint.Scheme == Uri.UriSchemeHttp && endpoint.IsLoopback)))
+        {
+            throw new ArgumentException(
+                "AzurePiiOptions.Endpoint must be an absolute https:// URL; plain http:// is accepted only for a loopback address.",
+                nameof(options));
+        }
+
+        if (options.SubscriptionKey is null && options.TokenProvider is null)
+        {
+            throw new ArgumentException("AzurePiiOptions requires either SubscriptionKey or TokenProvider.", nameof(options));
+        }
+
+        if (options.TokenProvider is null && string.IsNullOrWhiteSpace(options.SubscriptionKey))
+        {
+            throw new ArgumentException("AzurePiiOptions.SubscriptionKey must not be empty.", nameof(options));
+        }
+
+        if (string.IsNullOrWhiteSpace(options.ApiVersion))
+        {
+            throw new ArgumentException("AzurePiiOptions.ApiVersion is required.", nameof(options));
+        }
+
+        if (options.MaxDocumentTextElements < 1)
+        {
+            throw new ArgumentException("AzurePiiOptions.MaxDocumentTextElements must be at least 1.", nameof(options));
+        }
+
+        if (options.ChunkOverlapTextElements < 0 || options.ChunkOverlapTextElements > options.MaxDocumentTextElements / 2)
+        {
+            throw new ArgumentException(
+                "AzurePiiOptions.ChunkOverlapTextElements must be between 0 and half of MaxDocumentTextElements.", nameof(options));
+        }
+
+        if (options.MaxDocumentsPerRequest < 1)
+        {
+            throw new ArgumentException("AzurePiiOptions.MaxDocumentsPerRequest must be at least 1.", nameof(options));
+        }
+
+        if (options.MaxRetries < 0)
+        {
+            throw new ArgumentException("AzurePiiOptions.MaxRetries must not be negative.", nameof(options));
+        }
+
+        if (options.MaxRetryDelay < TimeSpan.Zero)
+        {
+            throw new ArgumentException("AzurePiiOptions.MaxRetryDelay must not be negative.", nameof(options));
+        }
+    }
+
+    /// <summary>
+    /// What <see cref="AzurePiiRecognizer"/> needs to be valid. Every one of these used to be accepted
+    /// and then failed on the first call (a null list, a negative timeout) or quietly changed what is
+    /// detected (a NaN threshold compares false with everything, so nothing was ever dropped).
+    /// </summary>
+    internal static void ValidateForRecognizer(AzurePiiOptions options, string? supportedLanguage)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.SupportedEntities is null || options.SupportedEntities.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("AzurePiiOptions.SupportedEntities is required and must not contain an empty entity type.", nameof(options));
+        }
+
+        if (string.IsNullOrWhiteSpace(supportedLanguage ?? options.SupportedLanguage))
+        {
+            throw new ArgumentException("The analysis language (AzurePiiOptions.SupportedLanguage or the supportedLanguage argument) must not be empty.", nameof(options));
+        }
+
+        // CancelAfter accepts neither a negative delay (other than the infinite one) nor one beyond
+        // int.MaxValue milliseconds, and a zero timeout would fail every call
+        if (options.Timeout != System.Threading.Timeout.InfiniteTimeSpan
+            && (options.Timeout <= TimeSpan.Zero || options.Timeout.TotalMilliseconds > int.MaxValue))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options), "AzurePiiOptions.Timeout must be positive and at most int.MaxValue milliseconds, or Timeout.InfiniteTimeSpan.");
+        }
+
+        if (options.ConfidenceThreshold is { } threshold && !(threshold >= 0 && threshold <= 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "AzurePiiOptions.ConfidenceThreshold must be between 0 and 1.");
+        }
+
+        if (options.CategoryMap is { } map && map.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || string.IsNullOrWhiteSpace(pair.Value)))
+        {
+            throw new ArgumentException("AzurePiiOptions.CategoryMap must not contain an empty category or entity type.", nameof(options));
+        }
+    }
 }

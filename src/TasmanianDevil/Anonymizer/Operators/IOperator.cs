@@ -21,9 +21,17 @@ public interface IOperator
     /// <summary>Whether this operator anonymizes or deanonymizes.</summary>
     OperatorType Type { get; }
 
-    /// <summary>Applies the operator to <paramref name="text"/> using <paramref name="parameters"/>.</summary>
+    /// <summary>
+    /// Applies the operator to <paramref name="text"/> using <paramref name="parameters"/>: the
+    /// configured parameters plus <see cref="OperatorParams.EntityType"/>, which the engine adds.
+    /// Must return the replacement text; an empty string removes the value, <c>null</c> is an error.
+    /// </summary>
     string Operate(string text, IReadOnlyDictionary<string, object> parameters);
 
-    /// <summary>Validates the parameters; throws <see cref="ArgumentException"/> when invalid.</summary>
+    /// <summary>
+    /// Validates the configured parameters; throws <see cref="ArgumentException"/> when invalid. The
+    /// engine calls this once per configured operator at the start of every call, whether or not the
+    /// text contains a matching entity, so a bad configuration fails on first use.
+    /// </summary>
     void Validate(IReadOnlyDictionary<string, object> parameters);
 }

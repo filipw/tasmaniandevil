@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using TasmanianDevil.Azure;
@@ -268,7 +269,7 @@ public class AzurePiiResilienceTests
     // ---- error detail ---------------------------------------------------------------------------
 
     [Fact]
-    public async Task DetectAsync_ShouldSurfaceTheServiceCodeAndMessage_ForA401_WithoutLeakingTheKeyOrTheText()
+    public async Task DetectAsync_ShouldSurfaceTheServiceCodeAndStatus_ForA401_WithoutLeakingTheKeyTheTextOrTheBody()
     {
         var handler = new ScriptedHandler(ScriptedHandler.Json(HttpStatusCode.Unauthorized, Real401Body));
         var (client, _) = BuildClient(handler);
@@ -278,8 +279,11 @@ public class AzurePiiResilienceTests
         var exception = (await act.Should().ThrowAsync<AzurePiiException>()).Which;
         exception.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         exception.Code.Should().Be("401");
-        exception.Message.Should().Contain("HTTP 401").And.Contain("Access denied");
-        exception.ToString().Should().NotContain(SecretKey).And.NotContain("Testperson").And.NotContain("Synthetic Street");
+        exception.OuterCode.Should().Be("401");
+
+        // status and codes only: the service's free-text message is body text and stays out
+        exception.Message.Should().Be("Azure AI Language request failed with HTTP 401 (401).");
+        exception.ToString().Should().NotContain(SecretKey).And.NotContain("Testperson").And.NotContain("Synthetic Street").And.NotContain("Access denied");
     }
 
     [Fact]
@@ -300,7 +304,7 @@ public class AzurePiiResilienceTests
     }
 
     [Fact]
-    public async Task DetectAsync_ShouldSurfaceTheInnermostErrorCodeAndMessage_OfADocumentError()
+    public async Task DetectAsync_ShouldSurfaceTheInnermostAndTheOuterErrorCode_OfADocumentError()
     {
         // the shape the service documents for a per-document failure: a generic outer code, the
         // specific reason in innererror
@@ -333,16 +337,18 @@ public class AzurePiiResilienceTests
 
         var exception = (await act.Should().ThrowAsync<AzurePiiException>()).Which;
         exception.Code.Should().Be("UnsupportedLanguageCode");
-        exception.Message.Should().Contain("Supported languages");
+        exception.OuterCode.Should().Be("InvalidArgument");
+        exception.Message.Should().Be("Azure AI Language rejected a document (InvalidArgument > UnsupportedLanguageCode).");
         exception.StatusCode.Should().BeNull();
         exception.IsTransient.Should().BeFalse();
     }
 
     [Theory]
-    [InlineData("""{ "code": "InvalidArgument", "message": "outer" }""", "InvalidArgument", "outer")]
-    [InlineData("""{ "code": "InvalidArgument", "message": "outer", "innererror": { "code": "InvalidDocument" } }""", "InvalidDocument", "outer")]
-    [InlineData("""{ "code": "InvalidArgument", "message": "outer", "innererror": { "code": "A", "message": "a", "innererror": { "code": "B", "message": "b" } } }""", "B", "b")]
-    public async Task DetectAsync_ShouldFallBackLevelByLevel_WhenInnerErrorIsPartial(string error, string expectedCode, string expectedMessage)
+    [InlineData("""{ "code": "InvalidArgument", "message": "outer" }""", "InvalidArgument", "(InvalidArgument).")]
+    [InlineData("""{ "code": "InvalidArgument", "message": "outer", "innererror": { "code": "InvalidDocument" } }""", "InvalidDocument", "(InvalidArgument > InvalidDocument).")]
+    [InlineData("""{ "code": "InvalidArgument", "message": "outer", "innererror": { "message": "no code here" } }""", "InvalidArgument", "(InvalidArgument).")]
+    [InlineData("""{ "code": "InvalidArgument", "message": "outer", "innererror": { "code": "A", "message": "a", "innererror": { "code": "B", "message": "b" } } }""", "B", "(InvalidArgument > B).")]
+    public async Task DetectAsync_ShouldFallBackLevelByLevel_WhenInnerErrorIsPartial(string error, string expectedCode, string expectedEnding)
     {
         var body = $$"""{ "results": { "documents": [], "errors": [ { "id": "1", "error": {{error}} } ] } }""";
         var handler = new ScriptedHandler(ScriptedHandler.Json(HttpStatusCode.OK, body));
@@ -352,7 +358,8 @@ public class AzurePiiResilienceTests
 
         var exception = (await act.Should().ThrowAsync<AzurePiiException>()).Which;
         exception.Code.Should().Be(expectedCode);
-        exception.Message.Should().EndWith(": " + expectedMessage);
+        exception.OuterCode.Should().Be("InvalidArgument");
+        exception.Message.Should().EndWith(expectedEnding);
     }
 
     // ---- an HTTP 200 that is not an answer ------------------------------------------------------
@@ -399,7 +406,7 @@ public class AzurePiiResilienceTests
         var body = $$"""
             { "results": { "documents": [ { "id": "1", "entities": [
                 { "text": "Maximilian", "category": "Person", "offset": 0, "length": 10, "confidenceScore": 0.9 },
-                { "text": "x", "category": "Person", "offset": {{offset}}, "length": {{length}}, "confidenceScore": 0.9 }
+                { "text": "x", "category": "Person", "offset": {{offset.ToString(CultureInfo.InvariantCulture)}}, "length": {{length.ToString(CultureInfo.InvariantCulture)}}, "confidenceScore": 0.9 }
             ] } ] } }
             """;
         var handler = new ScriptedHandler(ScriptedHandler.Json(HttpStatusCode.OK, body));

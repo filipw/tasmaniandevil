@@ -1,0 +1,108 @@
+TasmanianDevil THIRD PARTY NOTICES
+
+This file is shipped in the root of every TasmanianDevil NuGet package (TasmanianDevil,
+TasmanianDevil.Onnx, TasmanianDevil.Remote, TasmanianDevil.Azure). Each section says which
+packages it applies to. The add-on packages depend on the core TasmanianDevil package, so
+sections 1 to 3 apply to any application that uses them as well.
+
+TasmanianDevil is not affiliated with, or endorsed by, Microsoft or any other party named here.
+
+--------------------------------------------------------------------------------
+1. Microsoft Presidio                                   (package: TasmanianDevil)
+--------------------------------------------------------------------------------
+TasmanianDevil is a derivative work of Microsoft Presidio. The following parts of the
+TasmanianDevil package are a C# port of, and adaptation of, Microsoft Presidio
+(presidio-analyzer and presidio-anonymizer):
+
+  - the analyzer recognizers: the generic recognizers and the country-specific recognizers
+    for the United States, United Kingdom, Germany, India, Italy and Spain, including their
+    regex patterns, checksum/validation logic and context word lists;
+  - the lemma-based context-aware score enhancement approach;
+  - the anonymizer engine and its operators (replace, redact, mask, hash, encrypt/decrypt,
+    keep, custom).
+
+The surrounding design follows Presidio as well: the analyzer engine, the recognizer registry
+and base types, the batch and structured engines, the type names and the entity type
+vocabulary (CREDIT_CARD, US_SSN, ...) are modelled on presidio-analyzer,
+presidio-anonymizer and presidio-structured.
+
+The ported code has since been modified: among other things patterns were rewritten to run
+in linear time, validation was tightened, and the encryption format, overlap resolution and
+structured-data handling differ from Presidio's. Behaviour is not identical to Presidio's,
+and any defect in this package is TasmanianDevil's own.
+
+The Netherlands recognizers (NL_BSN, NL_POSTCODE, NL_PASSPORT) are not part of the list
+above: they were contributed directly to TasmanianDevil by Stef Heyenrath and revised by the
+maintainers, and are built on the ported recognizer base types.
+
+Project: https://github.com/microsoft/presidio
+Copyright (c) Microsoft Corporation.
+License: MIT
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+Portions of Presidio's URL recognizer derive from CommonRegex
+(https://github.com/madisonmay/CommonRegex), Copyright (c) 2014 Madison May, MIT.
+
+--------------------------------------------------------------------------------
+2. libphonenumber-csharp                                (package: TasmanianDevil)
+--------------------------------------------------------------------------------
+Phone number detection uses libphonenumber-csharp, a C# port of Google's
+libphonenumber. It is referenced as a NuGet dependency and is not redistributed inside
+this package.
+
+Project: https://github.com/twcclegg/libphonenumber-csharp
+License: Apache-2.0 (http://www.apache.org/licenses/LICENSE-2.0)
+
+--------------------------------------------------------------------------------
+3. Public-domain algorithms                             (package: TasmanianDevil)
+--------------------------------------------------------------------------------
+The context-aware enhancer uses the Porter stemming algorithm (M.F. Porter, 1980),
+which is in the public domain. Several country recognizers use published, public
+checksum algorithms (Luhn, ISO 7064 Mod 11,10, ICAO Doc 9303 Machine Readable
+Travel Document check digit, the Verhoeff scheme, and various national mod-11 / mod-23 /
+mod-26 control characters); these algorithms carry no licensing restriction.
+
+--------------------------------------------------------------------------------
+4. Kyoto, ONNX Runtime and the GLiNER model             (package: TasmanianDevil.Onnx)
+--------------------------------------------------------------------------------
+TasmanianDevil.Onnx is not part of the port described in section 1; it builds on the
+recognizer base types of the core package. It runs its model through Kyoto, which is
+referenced as a NuGet dependency and not redistributed inside this package; Kyoto in turn
+depends on ONNX Runtime and Microsoft.ML.Tokenizers.
+
+  Kyoto                     https://github.com/filipw/kyoto               MIT
+  ONNX Runtime              https://github.com/microsoft/onnxruntime      MIT
+  Microsoft.ML.Tokenizers   https://github.com/dotnet/machinelearning     MIT
+
+No model is bundled with this package. The model the documentation refers to is an ONNX
+export (https://huggingface.co/filip-w/gliner-multi-pii-onnx) of GLiNER
+(https://huggingface.co/urchade/gliner_multi_pii-v1, https://github.com/urchade/GLiNER),
+Copyright (c) the GLiNER authors, licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). Its tokenizer and backbone are
+mdeberta-v3-base (https://huggingface.co/microsoft/mdeberta-v3-base), Copyright (c)
+Microsoft, MIT. See the notices shipped with Kyoto for the full statement.
+
+--------------------------------------------------------------------------------
+5. TasmanianDevil.Remote and TasmanianDevil.Azure
+--------------------------------------------------------------------------------
+These packages are not part of the port described in section 1; they build on the
+recognizer base types of the core package and have no dependency other than TasmanianDevil.
+TasmanianDevil.Azure calls the Azure AI Language REST API directly; it does not include or
+depend on any Azure SDK.

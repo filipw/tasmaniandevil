@@ -27,12 +27,17 @@ public sealed class PiiOptions
     public IReadOnlyDictionary<string, OperatorConfig>? Operators { get; init; }
 
     /// <summary>
-    /// Convenience flat replacement string applied to every entity (e.g. <c>[REDACTED]</c>). Ignored
-    /// when <see cref="Operators"/> is provided.
+    /// Convenience flat replacement string applied to every entity (e.g. <c>[REDACTED]</c>); an empty
+    /// string removes the detected text. Ignored when <see cref="Operators"/> is provided.
     /// </summary>
     public string? Replacement { get; init; }
 
-    /// <summary>Language of the analyzed text. Defaults to <c>en</c>.</summary>
+    /// <summary>
+    /// Language of the analyzed text. Defaults to <c>en</c>. The built-in recognizers are created for
+    /// whatever is set here; it matters for recognizers you add yourself, which must be registered for
+    /// this language, its primary language (<c>en</c> for <c>en-US</c>) or
+    /// <see cref="EntityRecognizer.AnyLanguage"/>.
+    /// </summary>
     public string Language { get; init; } = "en";
 
     /// <summary>
@@ -44,12 +49,15 @@ public sealed class PiiOptions
     /// </summary>
     public IReadOnlyList<string>? Countries { get; init; }
 
-    /// <summary>How recognizer context words are matched against surrounding tokens. Defaults to substring.</summary>
-    public ContextMatchingMode ContextMatchingMode { get; init; } = ContextMatchingMode.Substring;
+    /// <summary>
+    /// How recognizer context words are matched against the words around a detection. Defaults to
+    /// <see cref="ContextMatchingMode.Compound"/>.
+    /// </summary>
+    public ContextMatchingMode ContextMatchingMode { get; init; } = ContextMatchingMode.Compound;
 
     /// <summary>
-    /// Minimum confidence for a detection to be acted on. Defaults to 0.4 so weak patterns without
-    /// supporting context (e.g. a bare 9-digit number) are dropped.
+    /// Minimum confidence (0 to 1) for a detection to be acted on. Defaults to 0.4 so weak patterns
+    /// without supporting context (e.g. a bare 9-digit number) are dropped.
     /// </summary>
     public double ScoreThreshold { get; init; } = 0.4;
 
@@ -76,7 +84,7 @@ public sealed class PiiOptions
             return Operators;
         }
 
-        if (!string.IsNullOrEmpty(Replacement))
+        if (Replacement is not null)
         {
             var parameters = new Dictionary<string, object> { [OperatorParams.NewValue] = Replacement };
             return new Dictionary<string, OperatorConfig> { ["DEFAULT"] = new("replace", parameters) };

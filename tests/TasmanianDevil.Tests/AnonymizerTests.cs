@@ -49,6 +49,25 @@ public class AnonymizerTests
             {
                 [OperatorParams.MaskingChar] = "*",
                 [OperatorParams.CharsToMask] = 12,
+                [OperatorParams.FromEnd] = true,
+            }),
+        };
+
+        var result = _engine.Anonymize("4012888888881881", results, operators);
+
+        result.Text.Should().Be("4012************");
+    }
+
+    [Fact]
+    public void ShouldMaskFromStart_WhenFromEndIsFalse()
+    {
+        var results = new List<RecognizerResult> { new("CREDIT_CARD", 0, 16, 1.0) };
+        var operators = new Dictionary<string, OperatorConfig>
+        {
+            ["DEFAULT"] = new("mask", new Dictionary<string, object>
+            {
+                [OperatorParams.MaskingChar] = "*",
+                [OperatorParams.CharsToMask] = 12,
                 [OperatorParams.FromEnd] = false,
             }),
         };
@@ -70,19 +89,19 @@ public class AnonymizerTests
     }
 
     [Fact]
-    public void ShouldHashDeterministically_WhenSaltProvided()
+    public void ShouldHashDeterministically_WhenKeyProvided()
     {
         var results = new List<RecognizerResult> { new("EMAIL_ADDRESS", 0, 16, 1.0) };
         var operators = new Dictionary<string, OperatorConfig>
         {
-            ["DEFAULT"] = new("hash", new Dictionary<string, object> { [OperatorParams.Salt] = "0123456789abcdef" }),
+            ["DEFAULT"] = new("hash", new Dictionary<string, object> { [OperatorParams.Key] = "0123456789abcdef" }),
         };
 
         var first = _engine.Anonymize("john@example.com", results, operators).Text;
         var second = _engine.Anonymize("john@example.com", results, operators).Text;
 
         first.Should().Be(second);
-        first.Should().HaveLength(64); // sha256 hex
+        first.Should().HaveLength(64); // hmac-sha256 hex
     }
 
     [Fact]
@@ -94,10 +113,36 @@ public class AnonymizerTests
         AesCipher.Decrypt(System.Text.Encoding.UTF8.GetBytes(key), encrypted).Should().Be("secret value");
     }
 
-    [Fact]
-    public void ShouldResolveOverlap_KeepingHigherScore()
+    [Theory]
+    [InlineData(0.6, 0.9, "[ab][cdefgh]")]
+    [InlineData(0.9, 0.6, "[abcd][efgh]")]
+    public void ShouldResolveOverlap_KeepingHigherScore(double firstScore, double secondScore, string expected)
     {
-        // two entities of the same type overlapping should be merged
+        // two entities of different types overlap on "cd": the higher score keeps its whole span and
+        // the other keeps what is left of its own
+        var results = new List<RecognizerResult>
+        {
+            new("FIRST", 0, 4, firstScore),
+            new("SECOND", 2, 8, secondScore),
+        };
+        var showSpan = new Dictionary<string, OperatorConfig>
+        {
+            ["DEFAULT"] = new("custom", new Dictionary<string, object>
+            {
+                [CustomOperator.Lambda] = (Func<string, string>)(s => $"[{s}]"),
+            }),
+        };
+
+        var result = _engine.Anonymize("abcdefgh", results, showSpan);
+
+        result.Text.Should().Be(expected);
+        result.Items.Select(i => i.EntityType).Should().Equal("FIRST", "SECOND");
+        result.Items.Should().OnlyContain(i => result.Text.Substring(i.Start, i.End - i.Start) == i.Text);
+    }
+
+    [Fact]
+    public void ShouldMergeOverlappingEntitiesOfTheSameType()
+    {
         var results = new List<RecognizerResult>
         {
             new("PERSON", 0, 4, 0.6),

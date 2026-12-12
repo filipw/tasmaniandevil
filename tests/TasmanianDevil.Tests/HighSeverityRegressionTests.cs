@@ -13,6 +13,7 @@ namespace TasmanianDevil.Tests;
 /// Regression tests for the high-severity findings of the 2026-12-11 code review (IDs in the test
 /// comments refer to CODE_REVIEW_2026-12-11.md).
 /// </summary>
+[Collection(TimingSensitive.Name)]
 public class HighSeverityRegressionTests
 {
     private const string Key = "0123456789abcdef0123456789abcdef";

@@ -11,6 +11,7 @@
 // recognizer: a real multilingual span NER model, merged into the very same analyzer/anonymizer
 // pipeline as the regex entities - the span coverage regex simply cannot reach.
 
+using System.Security.Cryptography;
 using System.Text;
 using TasmanianDevil;
 using TasmanianDevil.Analyzer;
@@ -38,7 +39,7 @@ void BeforeAfter(string before, string after)
 }
 
 Console.WriteLine("TasmanianDevil - PII engine showcase");
-Console.WriteLine("Offline PII detection + de-identification, architecture inspired by Microsoft Presidio (MIT).");
+Console.WriteLine("Offline PII detection + de-identification, a C# port and adaptation of Microsoft Presidio (MIT).");
 
 // shared engines. enabling the German country pack alongside the always-on generic + US recognizers.
 var registry = PiiRecognizers.CreateRegistry("en", [PiiCountries.De]);
@@ -72,7 +73,10 @@ Header("2. Operators (replace / redact / mask / hash / encrypt / keep / custom)"
 
 const string opsText = "Reach John at john@acme.com or +1 415 555 0132; card 4012888888881881.";
 
-const string encryptKey = "0123456789abcdef"; // 128-bit AES key
+// keys are random bytes kept in a secret store, never text someone typed; generated here only
+// because this is a demo
+var encryptKey = RandomNumberGenerator.GetBytes(32); // 256-bit AES key
+var hashKey = RandomNumberGenerator.GetBytes(32);    // HMAC key
 
 var operators = new Dictionary<string, OperatorConfig>
 {
@@ -82,7 +86,7 @@ var operators = new Dictionary<string, OperatorConfig>
         [OperatorParams.CharsToMask] = 6,
         [OperatorParams.FromEnd] = false,
     }),
-    ["PHONE_NUMBER"] = new("hash", new Dictionary<string, object> { [OperatorParams.Salt] = "0123456789abcdef" }),
+    ["PHONE_NUMBER"] = new("hash", new Dictionary<string, object> { [OperatorParams.Key] = hashKey }),
     ["CREDIT_CARD"] = new("redact"),
 };
 
@@ -239,6 +243,8 @@ else
 
     foreach (var (lang, text) in nerSamples)
     {
+        // the registry above was built for "en", so that is the analysis language for every sample;
+        // the NER recognizer is registered for any language and reads the German and Russian text as is
         var results = nerAnalyzer.Analyze(text, language: "en");
         var redacted = anonymizer.Anonymize(text, results);
         Console.WriteLine($"\n  [{lang}]");

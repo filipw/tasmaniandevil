@@ -54,8 +54,10 @@ public class GlinerNerRobustnessTests
     }
 
     [Fact]
-    public void ShouldKeepNestedSpans_AndDropSpansTheTextCannotHold()
+    public void ShouldKeepNestedSpans_AndDropSpansWithALabelThatWasNotAskedFor()
     {
+        // spans the text cannot hold are no longer dropped here: they fail the analysis, see
+        // AddonMediumLowTests
         const string text = "Her name is Maria Gonzalez-Novak (née Schmidt).";
         var inner = text.IndexOf("Maria", StringComparison.Ordinal);
         using var recognizer = new GlinerNerRecognizer(
@@ -63,9 +65,6 @@ public class GlinerNerRobustnessTests
             [
                 new NerSpan(inner, inner + "Maria Gonzalez-Novak".Length, "person", 0.95f),
                 new NerSpan(inner, text.Length - 1, "person", 0.62f),
-                new NerSpan(-1, 4, "person", 0.9f),
-                new NerSpan(10, text.Length + 1, "person", 0.9f),
-                new NerSpan(7, 7, "person", 0.9f),
                 new NerSpan(0, 3, "animal", 0.9f),
             ],
             Options());

@@ -23,8 +23,10 @@ public sealed class UsItinRecognizer : PatternRecognizer
             0.5),
     ];
 
+    // "individual", "payer" and a bare "tax" ("income tax 912701234 dollars") are not evidence of a
+    // taxpayer number; the phrases that name one are
     private static readonly IReadOnlyList<string> DefaultContext =
-        ["individual", "taxpayer", "itin", "tax", "payer", "taxid", "tin"];
+        ["itin", "tin", "taxpayer", "taxid", "tax id", "tax identification", "tax number"];
 
     /// <summary>Initializes a new instance of the <see cref="UsItinRecognizer"/> class.</summary>
     public UsItinRecognizer(string supportedEntity = "US_ITIN", string supportedLanguage = "en")

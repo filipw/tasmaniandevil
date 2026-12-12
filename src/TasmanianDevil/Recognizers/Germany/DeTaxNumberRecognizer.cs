@@ -53,16 +53,13 @@ public sealed class DeTaxNumberRecognizer : PatternRecognizer
             0.15),
     ];
 
-    // Context entries are matched against tokens, and the tokenizer splits on punctuation, so an
-    // entry such as "steuer-nr" or "st.-nr" can never match. "Steuer-Nr." is covered by the single
-    // word "steuer". For the abbreviation "St.-Nr." neither "st" nor "nr" is safe as a single word
-    // (both are substrings of ordinary words), so it is listed as phrases: with the punctuation
-    // tokens spelled out, which is how adjacent tokens are joined, and as the bare "st nr".
+    // An entry is matched as its sequence of words, so "st.-nr" finds "St.-Nr." and "StNr". The bare
+    // word "steuer" is not listed: it is also found inside "Steuerung" and "gesteuert".
     private static readonly IReadOnlyList<string> DefaultContext =
     [
-        "steuernummer", "steuernr", "stnr", "steuer", "st nr", "st . nr", "st - nr", "st . - nr",
-        "finanzamt", "umsatzsteuer", "einkommensteuer", "körperschaftsteuer", "gewerbesteuer",
-        "steuerveranlagung", "steuerbescheid",
+        "steuernummer", "steuernr", "steuer-nummer", "steuer-nr", "st.-nr", "stnr", "tax number",
+        "finanzamt", "umsatzsteuer", "einkommensteuer", "lohnsteuer", "körperschaftsteuer",
+        "gewerbesteuer", "steuerveranlagung", "steuerbescheid", "steuererklärung",
     ];
 
     /// <summary>Initializes a new instance of the <see cref="DeTaxNumberRecognizer"/> class.</summary>

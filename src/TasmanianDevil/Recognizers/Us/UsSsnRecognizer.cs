@@ -16,9 +16,12 @@ public sealed class UsSsnRecognizer : PatternRecognizer
         new Pattern("SSN5 (medium)", @"\b([0-9]{3})[- .]([0-9]{2})[- .]([0-9]{4})\b", 0.5),
     ];
 
-    private static readonly IReadOnlyList<string> DefaultContext = ["social", "security", "ssn", "ssns", "ssid"];
+    // "social" is how the number is referred to in speech ("my social is ..."); "security" on its
+    // own ("security code", "security deposit") says nothing about the number that follows
+    private static readonly IReadOnlyList<string> DefaultContext = ["ssn", "ssns", "ss#", "social", "soc sec", "ssid"];
 
-    private static readonly string[] BlacklistedSamples = ["000", "666", "123456789", "98765432", "078051120"];
+    // numbers printed in advertisements and SSA leaflets, never issued to a person
+    private static readonly string[] BlacklistedSamples = ["123456789", "078051120", "219099999"];
 
     /// <summary>Initializes a new instance of the <see cref="UsSsnRecognizer"/> class.</summary>
     public UsSsnRecognizer(string supportedEntity = "US_SSN", string supportedLanguage = "en")
@@ -44,6 +47,15 @@ public sealed class UsSsnRecognizer : PatternRecognizer
 
         // cannot be all the same digit
         if (onlyDigits.All(c => c == onlyDigits[0]))
+        {
+            return true;
+        }
+
+        // area 000, 666 and 900-999 are never issued. 9xx is where ITINs live: without this an ITIN
+        // is reported as an SSN as well, with the same score
+        if (onlyDigits.StartsWith("000", StringComparison.Ordinal) ||
+            onlyDigits.StartsWith("666", StringComparison.Ordinal) ||
+            onlyDigits[0] == '9')
         {
             return true;
         }

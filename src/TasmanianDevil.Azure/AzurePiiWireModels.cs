@@ -101,43 +101,70 @@ internal sealed class AzureDocumentError
 /// <c>InvalidArgument</c>); the specific reason - <c>InvalidDocument</c>, <c>UnsupportedLanguageCode</c>,
 /// ... - is in the (possibly nested) <see cref="InnerError"/>.
 /// </summary>
+/// <remarks>
+/// The service's free-text <c>message</c> is deliberately not modelled: it is response body text, and
+/// nothing guarantees it never quotes the submitted document, so it must not reach an exception.
+/// </remarks>
 internal sealed class AzureErrorDetail
 {
+    // an error code is an identifier; anything longer or of another shape is not treated as one
+    private const int MaxCodeLength = 64;
+
     [JsonPropertyName("code")]
     public string? Code { get; init; }
-
-    [JsonPropertyName("message")]
-    public string? Message { get; init; }
 
     [JsonPropertyName("innererror")]
     public AzureErrorDetail? InnerError { get; init; }
 
     /// <summary>
-    /// Returns the most specific code and message: those of the deepest <c>innererror</c> that has
-    /// them, falling back level by level to the outer error.
+    /// Returns the top-level code and the most specific one: that of the deepest <c>innererror</c>
+    /// that has a usable code, which is the top-level code itself when nothing is nested.
     /// </summary>
-    public (string? Code, string? Message) Innermost()
+    public (string? Outer, string? Innermost) Codes()
     {
-        var code = Code;
-        var message = Message;
+        var outer = Sanitize(Code);
+        var innermost = outer;
 
         // depth-bounded so a pathological response cannot keep this walking
         var current = InnerError;
         for (var depth = 0; current is not null && depth < 8; depth++, current = current.InnerError)
         {
-            if (!string.IsNullOrWhiteSpace(current.Code))
-            {
-                code = current.Code;
-            }
+            innermost = Sanitize(current.Code) ?? innermost;
+        }
 
-            if (!string.IsNullOrWhiteSpace(current.Message))
+        return (outer ?? innermost, innermost);
+    }
+
+    /// <summary>
+    /// Returns <paramref name="code"/> when it has the shape of an error code (a short run of ASCII
+    /// letters, digits, <c>_</c>, <c>-</c> and <c>.</c>), otherwise <c>null</c>. Codes are the only
+    /// part of a response body that is ever copied into an exception, so a value that could be a
+    /// stretch of prose - and with it a piece of the analyzed document - is dropped.
+    /// </summary>
+    public static string? Sanitize(string? code)
+    {
+        if (string.IsNullOrEmpty(code) || code.Length > MaxCodeLength)
+        {
+            return null;
+        }
+
+        foreach (var c in code)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '.'))
             {
-                message = current.Message;
+                return null;
             }
         }
 
-        return (code, message);
+        return code;
     }
+}
+
+/// <summary>A per-document warning: the document was answered, with a caveat named by <see cref="Code"/>.</summary>
+internal sealed class AzureDocumentWarning
+{
+    [JsonPropertyName("code")]
+    public string? Code { get; init; }
 }
 
 internal sealed class AzurePiiDocumentResult
@@ -150,9 +177,17 @@ internal sealed class AzurePiiDocumentResult
 
     [JsonPropertyName("entities")]
     public List<AzurePiiEntityDto?>? Entities { get; init; }
+
+    [JsonPropertyName("warnings")]
+    public List<AzureDocumentWarning?>? Warnings { get; init; }
 }
 
-/// <summary>Wire representation of a single detected entity, before <see cref="AzurePiiOptions.CategoryMap"/> is applied.</summary>
+/// <summary>
+/// Wire representation of a single detected entity, before <see cref="AzurePiiOptions.CategoryMap"/> is
+/// applied. Every member the recognizer relies on is <c>required</c>: an entity without, say, a
+/// <c>confidenceScore</c> would otherwise be read as score 0 and silently discarded downstream, so its
+/// absence fails deserialization instead.
+/// </summary>
 internal sealed class AzurePiiEntityDto
 {
     [JsonPropertyName("text")]
@@ -165,11 +200,11 @@ internal sealed class AzurePiiEntityDto
     public string? Subcategory { get; init; }
 
     [JsonPropertyName("offset")]
-    public int Offset { get; init; }
+    public required int Offset { get; init; }
 
     [JsonPropertyName("length")]
-    public int Length { get; init; }
+    public required int Length { get; init; }
 
     [JsonPropertyName("confidenceScore")]
-    public double ConfidenceScore { get; init; }
+    public required double ConfidenceScore { get; init; }
 }

@@ -17,7 +17,7 @@ public sealed class StructuredCsvResult
         ColumnEntities = columnEntities;
     }
 
-    /// <summary>The header row, unchanged.</summary>
+    /// <summary>The header row: the instance that was passed in, unchanged.</summary>
     public IReadOnlyList<string> Header { get; }
 
     /// <summary>The redacted data rows, each with the same number of cells as the corresponding input row.</summary>
@@ -25,7 +25,9 @@ public sealed class StructuredCsvResult
 
     /// <summary>
     /// For each named column in which at least one cell was redacted, the entity type detected most
-    /// often. Columns without any detection - and cells beyond the header's width - are not listed.
+    /// often (ties go to the entity name that sorts first). Columns that share a header name are
+    /// counted together under that name. Columns without any detection - and cells beyond the
+    /// header's width - are not listed. Keys are compared ordinally.
     /// </summary>
     public IReadOnlyDictionary<string, string> ColumnEntities { get; }
 }

@@ -368,19 +368,27 @@ public class RemotePiiRecognizerTests
     }
 
     [Fact]
-    public async Task AnalyzeAsync_ShouldAlignOffsets_AcrossSurrogatePairs()
+    public async Task AnalyzeAsync_ShouldTakeWireOffsetsAsUtf16CodeUnits_AfterASurrogatePair()
     {
-        // an emoji outside the BMP takes two UTF-16 code units; the wire contract's offsets are
-        // UTF-16 code units too, so they should slice the .NET string with no conversion
-        const string text = "hi \U0001F600 this is John Smith";
-        var nameStart = text.IndexOf("John Smith", StringComparison.Ordinal);
-        var client = new StubPiiDetectionClient([new RemotePiiEntity("PERSON", nameStart, nameStart + "John Smith".Length, 0.9)]);
-        var recognizer = new RemotePiiRecognizer(client, new RemotePiiOptions { SupportedEntities = ["PERSON"] });
+        // the emoji is one code point but two UTF-16 code units, so the two ways of counting differ
+        // from there on: "John Smith" is at 14..24 in code units and at 13..23 in code points. The
+        // offsets are spelled out as the detector would send them, not computed from the text, and
+        // go through the real HTTP client, so the test fails if either side converts them.
+        const string text = "hi \uD83D\uDE00 this is John Smith";
+        var handler = new ScriptedHandler(ScriptedHandler.Json(
+            HttpStatusCode.OK, """{ "entities": [ { "type": "PERSON", "start": 14, "end": 24, "score": 0.9 } ] }"""));
+        var recognizer = BuildHttpRecognizer(handler);
 
         var results = await recognizer.AnalyzeAsync(text, ["PERSON"]);
 
         results.Should().ContainSingle();
+        (results[0].Start, results[0].End).Should().Be((14, 24));
         text[results[0].Start..results[0].End].Should().Be("John Smith");
+        text[13..23].Should().NotBe("John Smith", "code point offsets would be one short after the emoji");
+
+        // and the detector was sent the text it is indexing into, emoji intact
+        using var request = System.Text.Json.JsonDocument.Parse(handler.RequestBodies.Should().ContainSingle().Subject);
+        request.RootElement.GetProperty("text").GetString().Should().Be(text);
     }
 
     [Fact]
@@ -396,19 +404,36 @@ public class RemotePiiRecognizerTests
     [Fact]
     public async Task AnalyzeAsync_ShouldMergeThroughAnalyzerEngine_WithOverlapResolutionAgainstLocalRecognizers()
     {
-        // the remote recognizer detects a PERSON span that overlaps a locally-detected EMAIL_ADDRESS;
-        // different entity types don't conflict, so both should survive the merge
-        const string text = "email John Smith at john@example.com";
+        // the remote spans really overlap what the local e-mail recognizer finds:
+        //  - a PERSON on the local part of the address: another entity type, so both survive analysis;
+        //  - an EMAIL_ADDRESS on only the tail of the address, with a lower score: the same type and
+        //    contained in the local match, so it is dropped as a duplicate;
+        //  - a PERSON elsewhere, overlapping nothing, as the control.
+        const string text = "email John Smith at john.smith@example.com";
+        const string email = "john.smith@example.com";
         var personStart = text.IndexOf("John Smith", StringComparison.Ordinal);
-        var client = new StubPiiDetectionClient([new RemotePiiEntity("PERSON", personStart, personStart + "John Smith".Length, 0.9)]);
-        var remoteRecognizer = new RemotePiiRecognizer(client, new RemotePiiOptions { SupportedEntities = ["PERSON"] });
+        var emailStart = text.IndexOf(email, StringComparison.Ordinal);
+        var client = new StubPiiDetectionClient(
+        [
+            new RemotePiiEntity("PERSON", personStart, personStart + "John Smith".Length, 0.9),
+            new RemotePiiEntity("PERSON", emailStart, emailStart + "john.smith".Length, 0.6),
+            new RemotePiiEntity("EMAIL_ADDRESS", emailStart + "john.".Length, emailStart + email.Length, 0.4),
+        ]);
+        var options = new RemotePiiOptions { SupportedEntities = ["PERSON", "EMAIL_ADDRESS"] };
 
-        var engine = new AnalyzerEngine(new RecognizerRegistry([new EmailRecognizer(), remoteRecognizer]), defaultScoreThreshold: 0);
+        var analyzer = new AnalyzerEngine(
+            new RecognizerRegistry([new EmailRecognizer(), new RemotePiiRecognizer(client, options)]), defaultScoreThreshold: 0);
+        var results = await analyzer.AnalyzeAsync(text);
 
-        var results = await engine.AnalyzeAsync(text);
+        results.Where(r => r.EntityType == "EMAIL_ADDRESS").Select(r => (r.Start, r.End))
+            .Should().Equal((emailStart, emailStart + email.Length));
+        results.Where(r => r.EntityType == "PERSON").Select(r => (r.Start, r.End))
+            .Should().BeEquivalentTo([(personStart, personStart + "John Smith".Length), (emailStart, emailStart + "john.smith".Length)]);
 
-        results.Should().Contain(r => r.EntityType == "PERSON" && r.Start == personStart);
-        results.Should().Contain(r => r.EntityType == "EMAIL_ADDRESS");
+        // and when the text is redacted, the overlapping detections become one replacement: nothing
+        // of the address is left between or around them
+        using var engine = new PiiEngine(extraRecognizers: [new RemotePiiRecognizer(client, options)]);
+        (await engine.AnonymizeAsync(text)).Text.Should().Be("email <PERSON> at <EMAIL_ADDRESS>");
     }
 
     private sealed class StubPiiDetectionClient : IPiiDetectionClient

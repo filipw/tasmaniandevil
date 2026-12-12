@@ -47,14 +47,30 @@ public class PatternRecognizer : EntityRecognizer
         string? countryCode = null)
         : base([supportedEntity], name, supportedLanguage, context, countryCode)
     {
-        if (string.IsNullOrEmpty(supportedEntity))
-        {
-            throw new ArgumentException("Pattern recognizer should be initialized with an entity.", nameof(supportedEntity));
-        }
-
         if ((patterns is null || patterns.Count == 0) && (denyList is null || denyList.Count == 0))
         {
             throw new ArgumentException("Pattern recognizer should be initialized with patterns or with a deny list.");
+        }
+
+        if (patterns is not null && patterns.Contains(null!))
+        {
+            throw new ArgumentException("A pattern must not be null.", nameof(patterns));
+        }
+
+        if (denyList is not null && denyList.Any(string.IsNullOrEmpty))
+        {
+            // an empty entry would turn the deny list into a pattern that matches everywhere
+            throw new ArgumentException("A deny-list entry must not be null or empty.", nameof(denyList));
+        }
+
+        if (!(denyListScore >= MinScore && denyListScore <= MaxScore))
+        {
+            throw new ArgumentOutOfRangeException(nameof(denyListScore), "Must be between 0 and 1.");
+        }
+
+        if (timeout is { } given && given <= TimeSpan.Zero && given != Regex.InfiniteMatchTimeout)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Must be positive, or Regex.InfiniteMatchTimeout.");
         }
 
         _regexOptions = regexOptions;
@@ -146,8 +162,9 @@ public class PatternRecognizer : EntityRecognizer
     /// </exception>
     protected IReadOnlyList<RecognizerResult> AnalyzePatterns(string text)
     {
-        // match against ASCII-folded digits; offsets are unchanged, so results map onto the original
-        var matchText = AsciiDigits.Fold(text);
+        // match against folded digits and separators; offsets are unchanged, so results map onto the
+        // original
+        var matchText = MatchText.Fold(text);
         var timeout = ScaleTimeout(_timeout, matchText.Length);
 
         var results = new List<RecognizerResult>();
@@ -267,8 +284,14 @@ public class PatternRecognizer : EntityRecognizer
 
     private static Pattern DenyListToRegex(IReadOnlyList<string> denyList, double denyListScore)
     {
-        // matching runs on digit-folded text, so the entries are folded the same way
-        var escaped = denyList.Select(entry => Regex.Escape(AsciiDigits.Fold(entry)));
+        // matching runs on folded text, so the entries are folded the same way. Longest first: an
+        // alternation takes the first branch that matches, so "John" listed before "John Smith"
+        // would leave " Smith" behind.
+        var escaped = denyList
+            .Select(MatchText.Fold)
+            .Distinct(StringComparer.Ordinal)
+            .OrderByDescending(entry => entry.Length)
+            .Select(Regex.Escape);
         var regex = @"(?:^|(?<=\W))(" + string.Join("|", escaped) + @")(?:(?=\W)|$)";
         return new Pattern("deny_list", regex, denyListScore);
     }

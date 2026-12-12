@@ -15,7 +15,14 @@ namespace TasmanianDevil.Remote;
 /// The client never returns an unverified result: HTTP 429/5xx and transport errors are retried up to
 /// <see cref="RemotePiiOptions.MaxRetries"/> times, and any remaining non-success status - or a success
 /// response without the <c>entities</c> property - throws a <see cref="RemotePiiException"/>. "No PII"
-/// is only ever reported for an explicit <c>{ "entities": [] }</c>.
+/// is only ever reported for an explicit <c>{ "entities": [] }</c>, and an entity that lacks its
+/// <c>type</c>, <c>start</c>, <c>end</c> or <c>score</c> makes the whole response malformed.
+/// <para>
+/// Ownership: a client created from options alone creates its own <see cref="HttpClient"/> and
+/// disposes it; a client handed an <see cref="HttpClient"/> never disposes that instance.
+/// <see cref="Dispose"/> may be called any number of times; using a disposed client throws
+/// <see cref="ObjectDisposedException"/>.
+/// </para>
 /// </remarks>
 public sealed class HttpPiiDetectionClient : IPiiDetectionClient, IDisposable
 {
@@ -28,39 +35,38 @@ public sealed class HttpPiiDetectionClient : IPiiDetectionClient, IDisposable
     private readonly HttpClient _httpClient;
     private readonly RemotePiiOptions _options;
     private readonly bool _ownsClient;
+    private int _disposed;
 
-    /// <summary>Creates a client with a new, owned <see cref="HttpClient"/>.</summary>
-    public HttpPiiDetectionClient(RemotePiiOptions options) : this(new HttpClient(), options, ownsClient: true)
+    /// <summary>Creates a client with a new <see cref="HttpClient"/> that it owns and disposes.</summary>
+    /// <param name="options">Transport configuration; <see cref="RemotePiiOptions.Endpoint"/> is required.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">An option is missing or invalid.</exception>
+    public HttpPiiDetectionClient(RemotePiiOptions options) : this(options, httpClient: null)
     {
     }
 
-    /// <summary>Creates a client over an existing <see cref="HttpClient"/> (e.g. from <c>IHttpClientFactory</c>).</summary>
-    public HttpPiiDetectionClient(HttpClient httpClient, RemotePiiOptions options) : this(httpClient, options, ownsClient: false)
+    /// <summary>
+    /// Creates a client over an existing <see cref="HttpClient"/> (e.g. from <c>IHttpClientFactory</c>).
+    /// The <paramref name="httpClient"/> stays the caller's: this client never disposes it.
+    /// </summary>
+    /// <param name="httpClient">The HTTP client to send requests with.</param>
+    /// <param name="options">Transport configuration; <see cref="RemotePiiOptions.Endpoint"/> is required.</param>
+    /// <exception cref="ArgumentNullException">An argument is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">An option is missing or invalid.</exception>
+    public HttpPiiDetectionClient(HttpClient httpClient, RemotePiiOptions options)
+        : this(options, httpClient ?? throw new ArgumentNullException(nameof(httpClient)))
     {
     }
 
-    private HttpPiiDetectionClient(HttpClient httpClient, RemotePiiOptions options, bool ownsClient)
+    // options are validated before an owned HttpClient is created, so a rejected configuration
+    // leaves nothing behind to dispose
+    private HttpPiiDetectionClient(RemotePiiOptions options, HttpClient? httpClient)
     {
-        ArgumentNullException.ThrowIfNull(httpClient);
-        ArgumentNullException.ThrowIfNull(options);
-        if (string.IsNullOrWhiteSpace(options.Endpoint))
-        {
-            throw new ArgumentException("RemotePiiOptions.Endpoint is required.", nameof(options));
-        }
+        RemotePiiOptions.ValidateForClient(options);
 
-        if (options.MaxRetries < 0)
-        {
-            throw new ArgumentException("RemotePiiOptions.MaxRetries must not be negative.", nameof(options));
-        }
-
-        if (options.MaxRetryDelay < TimeSpan.Zero)
-        {
-            throw new ArgumentException("RemotePiiOptions.MaxRetryDelay must not be negative.", nameof(options));
-        }
-
-        _httpClient = httpClient;
         _options = options;
-        _ownsClient = ownsClient;
+        _httpClient = httpClient ?? new HttpClient();
+        _ownsClient = httpClient is null;
     }
 
     /// <summary>How the wait before a retry is performed; replaceable so tests do not sleep.</summary>
@@ -75,9 +81,15 @@ public sealed class HttpPiiDetectionClient : IPiiDetectionClient, IDisposable
     /// does not follow the wire contract.
     /// </exception>
     /// <exception cref="HttpRequestException">The request could not be sent (after retries).</exception>
+    /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     public async ValueTask<IReadOnlyList<RemotePiiEntity>> DetectAsync(
         string text, string language, IReadOnlyList<string> entities, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(language);
+        ArgumentNullException.ThrowIfNull(entities);
+
         var request = new RemotePiiDetectionRequest
         {
             Text = text,
@@ -100,9 +112,9 @@ public sealed class HttpPiiDetectionClient : IPiiDetectionClient, IDisposable
                     Content = JsonContent.Create(request, options: JsonOptions),
                 };
 
-                if (_options.AuthHeaderName is not null)
+                if (!string.IsNullOrWhiteSpace(_options.AuthHeaderName))
                 {
-                    httpRequest.Headers.TryAddWithoutValidation(_options.AuthHeaderName, _options.AuthHeaderValue ?? string.Empty);
+                    httpRequest.Headers.TryAddWithoutValidation(_options.AuthHeaderName, _options.AuthHeaderValue);
                 }
 
                 using var response = await _httpClient.SendAsync(httpRequest, ct).ConfigureAwait(false);
@@ -172,10 +184,13 @@ public sealed class HttpPiiDetectionClient : IPiiDetectionClient, IDisposable
         return result;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Disposes the <see cref="HttpClient"/> if this client created it; one that was passed in is left
+    /// alone. Safe to call more than once.
+    /// </summary>
     public void Dispose()
     {
-        if (_ownsClient)
+        if (Interlocked.Exchange(ref _disposed, 1) == 0 && _ownsClient)
         {
             _httpClient.Dispose();
         }

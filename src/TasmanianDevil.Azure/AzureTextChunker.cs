@@ -267,4 +267,12 @@ internal static class AzureTextChunker
     /// </summary>
     public static bool IsValidSpan(int offset, int length, int textLength) =>
         offset >= 0 && length > 0 && offset <= textLength && length <= textLength - offset;
+
+    /// <summary>
+    /// Whether <paramref name="index"/> lies between the two halves of a surrogate pair, i.e. is not a
+    /// position a span of <paramref name="text"/> can start or end at. Next to an unpaired surrogate
+    /// there is nothing to split, so that is not counted.
+    /// </summary>
+    public static bool SplitsSurrogatePair(string text, int index) =>
+        index > 0 && index < text.Length && char.IsLowSurrogate(text[index]) && char.IsHighSurrogate(text[index - 1]);
 }

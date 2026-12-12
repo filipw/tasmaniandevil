@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using TasmanianDevil.Analyzer;
 
@@ -5,7 +6,8 @@ namespace TasmanianDevil.Recognizers.Generic;
 
 /// <summary>
 /// Recognizes IPv4 and IPv6 addresses (including CIDR suffixes) using regex, validating each match
-/// by parsing it as an IP address.
+/// by parsing it as an IP address. Zero-padded IPv4 octets (<c>010.001.002.003</c>) are accepted and
+/// read as decimal.
 /// </summary>
 public sealed class IpRecognizer : PatternRecognizer
 {
@@ -42,22 +44,70 @@ public sealed class IpRecognizer : PatternRecognizer
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The octets of a dotted quad are read as decimal numbers, with or without leading zeros:
+    /// <c>192.168.001.009</c> is the address 192.168.1.9. (Some C libraries read a zero-padded octet
+    /// as octal; text that pads addresses, as logs and fixed-width reports do, means decimal.)
+    /// </remarks>
     public override bool? InvalidateResult(string patternText)
     {
+        ArgumentNullException.ThrowIfNull(patternText);
+
         // strip an optional CIDR prefix and IPv6 zone id, then validate the address part
-        var address = patternText;
-        var slash = address.IndexOf('/', StringComparison.Ordinal);
+        var address = patternText.AsSpan();
+        var slash = address.IndexOf('/');
         if (slash >= 0)
         {
             address = address[..slash];
         }
 
-        var percent = address.IndexOf('%', StringComparison.Ordinal);
+        var percent = address.IndexOf('%');
         if (percent >= 0)
         {
             address = address[..percent];
         }
 
+        // a dotted quad, on its own or as the tail of an IPv6 address
+        var colon = address.LastIndexOf(':');
+        if (address.Contains('.'))
+        {
+            if (!IsDottedQuad(address[(colon + 1)..]))
+            {
+                return true;
+            }
+
+            if (colon < 0)
+            {
+                return false;
+            }
+
+            // the quad is fine; let the parser check the IPv6 part around it
+            return !IPAddress.TryParse(string.Concat(address[..(colon + 1)], "0.0.0.0"), out _);
+        }
+
         return !IPAddress.TryParse(address, out _);
+    }
+
+    // four decimal numbers of one to three digits, each at most 255
+    private static bool IsDottedQuad(ReadOnlySpan<char> text)
+    {
+        var octets = 0;
+        while (true)
+        {
+            var dot = text.IndexOf('.');
+            var octet = dot < 0 ? text : text[..dot];
+            if (octet.Length is 0 or > 3 || octet.ContainsAnyExceptInRange('0', '9') || int.Parse(octet, CultureInfo.InvariantCulture) > 255)
+            {
+                return false;
+            }
+
+            octets++;
+            if (dot < 0)
+            {
+                return octets == 4;
+            }
+
+            text = text[(dot + 1)..];
+        }
     }
 }

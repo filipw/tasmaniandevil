@@ -55,10 +55,10 @@ public sealed class DeFuehrerscheinRecognizer : PatternRecognizer
 
     private static readonly IReadOnlyList<string> DefaultContext =
     [
-        "führerscheinnummer", "führerschein", "fuehrerscheinnummer", "fuehrerschein", "fahrerlaubnis",
-        "fahrerlaubnisnummer", "fahrerlaubnisklasse", "führerscheininhaber", "fev", "kba",
-        "kraftfahrt bundesamt", "driving licence", "driving license", "driver's license",
-        "licence number", "license number", "dokument nr", "feld 5",
+        // the long words are also found inside their compounds (Führerscheinnummer, Führerschein-Nr.)
+        "führerschein", "fuehrerschein", "fahrerlaubnis", "fev", "kba", "kraftfahrt-bundesamt",
+        "driving licence", "driving license", "driver's licence", "driver's license",
+        "drivers licence", "drivers license", "licence number", "license number",
     ];
 
     private readonly bool _strictChecksum;

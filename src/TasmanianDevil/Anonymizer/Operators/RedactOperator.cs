@@ -15,5 +15,7 @@ public sealed class RedactOperator : IOperator
     /// <inheritdoc />
     public void Validate(IReadOnlyDictionary<string, object> parameters)
     {
+        ArgumentNullException.ThrowIfNull(parameters);
+        OperatorParams.RejectUnknownKeys(parameters, Name);
     }
 }

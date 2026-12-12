@@ -440,7 +440,11 @@ public class AzurePiiChunkingTests
         var exception = (await act.Should().ThrowAsync<AzurePiiException>()).Which;
         exception.Code.Should().Be("InvalidDocument");
         exception.IsTransient.Should().BeFalse();
-        exception.Message.Should().Contain("simulated rejection").And.NotContain("lorem").And.NotContain(Person);
+        exception.OuterCode.Should().Be("InvalidArgument");
+
+        // codes only: neither the service's message nor anything of the text
+        exception.Message.Should().Contain("InvalidArgument > InvalidDocument")
+            .And.NotContain("simulated rejection").And.NotContain("lorem").And.NotContain(Person);
     }
 
     [Fact]
@@ -471,7 +475,7 @@ public class AzurePiiChunkingTests
 
         var exception = (await act.Should().ThrowAsync<AzurePiiException>()).Which;
         exception.Code.Should().Be("InvalidDocument");
-        exception.Message.Should().Contain("too large");
+        exception.Message.Should().Contain("InvalidDocument").And.NotContain("too large");
     }
 
     [Fact]
